@@ -57,6 +57,12 @@ Allow the microphone when the browser asks.
 
 The server must keep running to ring people. Free hosting plans that put the app to sleep when idle will wake up on the first visit, but a sleeping server cannot ring anyone, so open the page a minute before testing.
 
+## Staying connected on phones
+
+- The page asks the phone to keep the **screen awake** while a call rings or runs. Without this, Android Chrome stops sending your microphone as soon as the screen turns off. If you press the power button yourself, the phone still locks and the other person stops hearing you until you unlock it. Fixing that needs the native Android app (V2).
+- If the connection drops (network change, phone asleep, server restart), the page reconnects by itself, and again as soon as you come back to it. A banner shows "Reconnecting…" meanwhile.
+- **Free Render servers go to sleep** after a period with no visitors, and a sleeping server cannot ring anyone. As far as I know, Render's free plan sleeps after about 15 minutes of inactivity. To keep it awake while you test, a free uptime monitor (for example UptimeRobot) can request `https://YOUR-APP.onrender.com/api/health` every 5 minutes. A paid Render instance does not sleep.
+
 ## Known limits
 
 - **Ringing only works while the page is open** in a browser tab. Ringing a closed app needs the native Android version (V2).

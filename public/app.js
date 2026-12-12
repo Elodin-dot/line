@@ -110,9 +110,9 @@
     if (text) state.noticeTimer = setTimeout(() => { el.textContent = ''; }, 6000);
   }
 
-  function setConnected(isConnected) {
+  function setConnected(isConnected, text) {
     $('conn-status').hidden = isConnected;
-    $('conn-status').textContent = 'Connecting…';
+    $('conn-status').textContent = text || 'Connecting…';
   }
 
   async function ensureMic() {
@@ -211,7 +211,7 @@
 
     socket.on('disconnect', () => {
       if (state.socket !== socket) return;
-      setConnected(false);
+      setConnected(false, 'Connection lost. Reconnecting…');
       state.online = new Set();
       if (state.phase !== 'idle') leaveCall({ notify: false, message: 'Connection lost.' });
       else renderContacts();
@@ -221,7 +221,7 @@
       if (state.socket !== socket) return;
       if (err.message === 'wrong passcode') logout('Wrong passcode.');
       else if (err.message === 'unknown user') logout('That name is not allowed.');
-      else setConnected(false);
+      else setConnected(false, 'Cannot reach the server. Retrying…');
     });
 
     socket.on('session:replaced', () => {
@@ -262,6 +262,7 @@
       document.title = `Incoming call from ${data.from}`;
       show('incoming');
       startTone('incoming');
+      keepScreenOn();
     });
 
     socket.on('call:accepted', (data) => {
@@ -338,6 +339,7 @@
     setupCallScreen(peer, 'Calling…', true);
     $('end-btn').disabled = true; // enabled once the server confirms it is ringing
     startTone('ringback');
+    keepScreenOn();
     state.socket.emit('call:invite', { to: peer });
   }
 
@@ -464,6 +466,46 @@
     }
   });
 
+  /* ---------- Keeping the screen on during a call ---------- */
+  // When the screen turns off, Android Chrome stops sending your microphone.
+  // The Wake Lock keeps the screen on while a call rings or runs.
+  // (Pressing the power button still locks the phone: that needs the native app.)
+  const wake = { lock: null };
+
+  async function keepScreenOn() {
+    if (wake.lock || !('wakeLock' in navigator)) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (state.phase === 'idle') { lock.release().catch(() => {}); return; }
+      wake.lock = lock;
+      lock.addEventListener('release', () => {
+        if (wake.lock === lock) wake.lock = null;
+      });
+    } catch (e) {
+      // Not supported or refused (for example battery saver). The call still works.
+    }
+  }
+
+  function releaseScreen() {
+    const lock = wake.lock;
+    wake.lock = null;
+    if (lock) lock.release().catch(() => {});
+  }
+
+  /* ---------- Coming back to the page or changing network ---------- */
+  function reconnectIfNeeded() {
+    const s = state.socket;
+    if (s && !s.connected) s.connect();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    reconnectIfNeeded();
+    // The browser drops the wake lock whenever the page is hidden.
+    if (state.phase !== 'idle') keepScreenOn();
+  });
+  window.addEventListener('online', reconnectIfNeeded);
+
   /* ---------- Leaving a call (any reason) ---------- */
   async function leaveCall({ notify, message }) {
     if (state.phase === 'idle') return;
@@ -478,6 +520,7 @@
     stopTone();
     stopTimer();
     document.title = 'Line';
+    releaseScreen();
     $('avatar').classList.remove('ringing');
     $('audio-sink').textContent = '';
 
