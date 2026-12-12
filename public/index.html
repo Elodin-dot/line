@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" />
+  <title>Line</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="app">
+
+    <!-- Screen 1: who are you -->
+    <section id="screen-login" class="screen active">
+      <h1 class="brand">Line</h1>
+      <p class="sub">Choose who you are</p>
+      <div id="identity-list" class="list"></div>
+      <label id="passcode-wrap" class="field" hidden>
+        <span>Passcode</span>
+        <input id="passcode" type="password" autocomplete="off" />
+      </label>
+      <p id="login-error" class="error" role="alert"></p>
+    </section>
+
+    <!-- Screen 2: contacts -->
+    <section id="screen-contacts" class="screen">
+      <header class="bar">
+        <div>
+          <p class="sub">Signed in as</p>
+          <h2 id="me-name"></h2>
+        </div>
+        <button id="switch-btn" class="link">Switch</button>
+      </header>
+      <p id="conn-status" class="notice" hidden>Connecting…</p>
+      <div id="contact-list" class="list"></div>
+      <p id="contacts-notice" class="notice" role="status"></p>
+      <p id="contacts-error" class="error" role="alert"></p>
+    </section>
+
+    <!-- Screen 3: someone is calling you -->
+    <section id="screen-incoming" class="screen call">
+      <div class="call-top">
+        <div class="avatar ringing"><span id="in-letter"></span></div>
+        <h2 id="in-name"></h2>
+        <p class="status">Incoming call…</p>
+      </div>
+      <div class="call-actions">
+        <button id="decline-btn" class="round end">
+          <span class="icon" aria-hidden="true">✕</span>
+          <span class="label">Decline</span>
+        </button>
+        <button id="accept-btn" class="round accept">
+          <span class="icon" aria-hidden="true">✓</span>
+          <span class="label">Accept</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Screen 4: the call itself -->
+    <section id="screen-call" class="screen call">
+      <div class="call-top">
+        <div id="avatar" class="avatar"><span id="avatar-letter"></span></div>
+        <h2 id="peer-name"></h2>
+        <p id="call-status" class="status">Calling…</p>
+        <p id="call-timer" class="timer" hidden>00:00</p>
+        <p id="call-error" class="error" role="alert"></p>
+      </div>
+      <div class="call-actions">
+        <button id="mute-btn" class="round" aria-pressed="false" hidden>
+          <span class="icon" aria-hidden="true">🎙️</span>
+          <span class="label">Mute</span>
+        </button>
+        <button id="end-btn" class="round end">
+          <span class="icon" aria-hidden="true">✕</span>
+          <span class="label">End</span>
+        </button>
+      </div>
+      <div id="audio-sink" hidden></div>
+    </section>
+
+  </main>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/vendor/livekit-client.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

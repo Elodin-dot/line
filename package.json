@@ -1,0 +1,24 @@
+{
+  "name": "line-voice-demo",
+  "version": "0.2.0",
+  "description": "Line V1: browser app-to-app voice calls with ringing, using WebRTC (LiveKit) and Socket.IO",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^17.0.0",
+    "express": "^5.1.0",
+    "livekit-client": "2.26.3",
+    "livekit-server-sdk": "^2.20.2",
+    "socket.io": "4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "4.8.4"
+  }
+}

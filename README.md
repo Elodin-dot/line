@@ -1,0 +1,66 @@
+# Line (V1)
+
+A browser app-to-app voice call demo. Pick who you are, tap a contact, and their screen rings with Accept and Decline. Audio goes over the internet using WebRTC through LiveKit.
+
+## What V1 adds over V0
+
+- **Real ringing:** the other person's screen shows an incoming call with Accept and Decline, and plays a ringtone. The caller hears a ringback tone and can cancel.
+- **Online status:** each contact shows a green dot when they have the app open.
+- **Clear outcomes:** offline, busy, declined, cancelled, missed (30 seconds with no answer) and ended calls each show a message.
+- **Safer tokens:** a call token is only issued to the two people in an accepted call, so nobody can join other people's rooms.
+- **Tests:** `npm test` runs automatic checks of all the ringing rules.
+
+## What you need
+
+- Node.js 18 or newer
+- A free LiveKit Cloud project: https://cloud.livekit.io
+
+## Run it on your machine
+
+1. Create a LiveKit Cloud project. In **Settings -> Keys**, create a key. Note the **API key**, **API secret** and the **WebSocket URL** (starts with `wss://`).
+2. Copy `.env.example` to `.env` and fill in the values. Change `CONTACTS` to the names you want.
+3. Install and start:
+
+   ```
+   npm install
+   npm run dev
+   ```
+
+4. Open http://localhost:5000 in two browser tabs (use headphones to avoid echo).
+5. In tab 1 choose **Daniel**, in tab 2 choose **Moses**. Daniel taps Moses. Moses's tab rings. Moses taps **Accept** and the call connects.
+
+Allow the microphone when the browser asks.
+
+## Settings (.env)
+
+| Name | Purpose |
+|---|---|
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_URL` | From LiveKit Cloud |
+| `APP_PASSCODE` | Optional. If set, people must type it to sign in. Set this before putting the app online. |
+| `CONTACTS` | Who can use the app, separated by commas |
+| `PORT` | Defaults to 5000 |
+
+## How it works
+
+- Socket.IO keeps a live connection from every open page to the server. That is how the server knows who is online and can ring them.
+- When the callee accepts, the server tells both pages. Each page then asks `/api/token` for a LiveKit token and joins the same room.
+- The server keeps who is online and who is calling in memory, so a server restart ends current calls and people reconnect automatically.
+
+## Deploy (Render, Railway or similar)
+
+1. Push this folder to a private GitHub repo (`.env` is git-ignored, so it stays out).
+2. Create a new **Web Service** from the repo.
+   - Build command: `npm install`
+   - Start command: `npm start`
+3. Add the environment variables above in the host's dashboard.
+4. Use the HTTPS URL it gives you. Browsers only allow microphone access on HTTPS or localhost, so phones need this URL.
+
+The server must keep running to ring people. Free hosting plans that put the app to sleep when idle will wake up on the first visit, but a sleeping server cannot ring anyone, so open the page a minute before testing.
+
+## Known limits
+
+- **Ringing only works while the page is open** in a browser tab. Ringing a closed app needs the native Android version (V2).
+- Contacts come from `CONTACTS`, not real accounts. The passcode only keeps strangers out of a shared demo.
+- No call history yet.
+- No speaker or Bluetooth switching (browsers cannot do this reliably).
+- Phones may stop ringing or drop the connection when the screen locks or the browser goes to the background.

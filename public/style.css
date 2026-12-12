@@ -1,0 +1,164 @@
+:root {
+  --bg: #0f1115;
+  --surface: #181b22;
+  --surface-2: #20242d;
+  --text: #f2f4f8;
+  --muted: #8b93a3;
+  --accent: #3ddc84;
+  --danger: #ff4d4f;
+  --radius: 16px;
+}
+
+* { box-sizing: border-box; }
+
+/* Make the hidden attribute win over display rules set below. */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.app {
+  max-width: 480px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+  position: relative;
+}
+
+.screen { display: none; }
+.screen.active { display: block; }
+.screen.call.active { display: flex; }
+
+.brand { font-size: 2.2rem; margin: 40px 0 4px; letter-spacing: -0.02em; }
+h2 { margin: 0; font-size: 1.4rem; }
+.sub { color: var(--muted); margin: 0 0 20px; font-size: 0.95rem; }
+.bar .sub { margin-bottom: 2px; }
+
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.list { display: grid; gap: 10px; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 1.05rem;
+  text-align: left;
+  cursor: pointer;
+}
+.row:hover, .row:focus-visible { border-color: var(--accent); outline: none; }
+.row .dot {
+  width: 42px; height: 42px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  display: grid; place-items: center;
+  font-weight: 600;
+}
+.row .call-icon { margin-left: auto; color: var(--accent); }
+.row.offline { opacity: 0.55; }
+.row.offline .call-icon { color: var(--muted); }
+.row .dot { position: relative; }
+.row .dot::after {
+  content: "";
+  position: absolute;
+  right: -1px; bottom: -1px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  border: 2px solid var(--surface);
+}
+.row.online .dot::after { background: var(--accent); }
+
+.notice { color: var(--muted); min-height: 1.2em; margin: 14px 0 0; font-size: 0.95rem; }
+
+.field { display: grid; gap: 6px; margin-top: 20px; color: var(--muted); font-size: 0.9rem; }
+.field input {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-2);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.link {
+  background: none; border: 0; color: var(--accent);
+  font-size: 1rem; cursor: pointer; padding: 8px;
+}
+
+.error { color: var(--danger); min-height: 1.2em; margin: 14px 0 0; font-size: 0.95rem; }
+
+/* Call screen */
+.call {
+  min-height: calc(100dvh - 48px);
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  text-align: center;
+}
+.call-top { padding-top: 48px; }
+.avatar {
+  width: 120px; height: 120px;
+  margin: 0 auto 20px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  display: grid; place-items: center;
+  font-size: 3rem; font-weight: 600;
+  position: relative;
+}
+.avatar.ringing::before, .avatar.ringing::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  animation: pulse 1.8s ease-out infinite;
+}
+.avatar.ringing::after { animation-delay: 0.9s; }
+@keyframes pulse {
+  from { transform: scale(1); opacity: 0.7; }
+  to { transform: scale(1.7); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar.ringing::before, .avatar.ringing::after { animation: none; opacity: 0.4; }
+}
+
+.status { color: var(--muted); margin: 8px 0 0; }
+.timer { font-size: 1.6rem; font-variant-numeric: tabular-nums; margin: 6px 0 0; }
+
+.call-actions {
+  display: flex;
+  gap: 32px;
+  padding-bottom: 24px;
+}
+.round {
+  width: 84px; height: 84px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  display: grid; place-items: center;
+  gap: 2px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+.round .icon { font-size: 1.6rem; line-height: 1; }
+.round[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+.round.end { background: var(--danger); color: #fff; }
+.round.accept { background: var(--accent); color: #06210f; }
+.round:disabled { opacity: 0.5; cursor: default; }
