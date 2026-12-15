@@ -15,6 +15,7 @@ const assert = require('node:assert/strict');
 const { io: connectClient } = require('socket.io-client');
 const { server, io, push } = require('../server');
 const {
+  initFromEnv,
   createMemoryStore,
   createFirestoreStore,
   createResilientStore,
@@ -355,4 +356,31 @@ test('the service account can be pasted as JSON or as base64', () => {
   assert.deepEqual(parseServiceAccount(JSON.stringify(sa)), sa);
   assert.deepEqual(parseServiceAccount(Buffer.from(JSON.stringify(sa)).toString('base64')), sa);
   assert.throws(() => parseServiceAccount('not json'));
+});
+
+test('startup with a real-shaped service account turns push on (no network needed)', () => {
+  const { generateKeyPairSync } = require('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sa = {
+    type: 'service_account',
+    project_id: 'line-test',
+    private_key_id: 'abc',
+    private_key: privateKey,
+    client_email: 'firebase-adminsdk-x@line-test.iam.gserviceaccount.com',
+    client_id: '1',
+    token_uri: 'https://oauth2.googleapis.com/token',
+  };
+  // Garbage must not crash the server: push just stays off. (Run first: a started app is reused.)
+  const bad = initFromEnv({ FIREBASE_SERVICE_ACCOUNT: '{"nope":1}' }, { warn: () => {} });
+  assert.equal(bad.enabled, false);
+
+  const warnings = [];
+  const p = initFromEnv({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify(sa) }, { warn: (m) => warnings.push(m) });
+  assert.deepEqual(warnings, []);
+  assert.equal(p.enabled, true);
+  assert.equal(p.store.kind, 'firestore');
 });

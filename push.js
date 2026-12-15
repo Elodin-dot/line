@@ -83,8 +83,7 @@ function createResilientStore(primary, fallback, log) {
 
 /* ---------------- FCM sender ---------------- */
 // send(tokens, data, { ttlMs }) -> { invalid: [tokens that no longer exist] }
-function createFcmSender(admin) {
-  const messaging = admin.messaging();
+function createFcmSender(messaging) {
   return async function send(tokens, data, { ttlMs = 45000 } = {}) {
     const res = await messaging.sendEachForMulticast({
       tokens,
@@ -179,22 +178,21 @@ function initFromEnv(env = process.env, log = console) {
   const raw = env.FIREBASE_SERVICE_ACCOUNT;
   if (!raw) return createPush({ log });
   try {
-    const admin = require('firebase-admin');
-    admin.initializeApp({ credential: admin.credential.cert(parseServiceAccount(raw)) });
+    const { initializeApp, getApps, getApp, cert } = require('firebase-admin/app');
+    const { getMessaging } = require('firebase-admin/messaging');
+    const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+
+    const app = getApps().length
+      ? getApp()
+      : initializeApp({ credential: cert(parseServiceAccount(raw)) });
     const memory = createMemoryStore();
     const store =
       env.PUSH_STORE === 'memory'
         ? memory
-        : createResilientStore(
-            createFirestoreStore(admin.firestore(), admin.firestore.FieldValue),
-            memory,
-            log
-          );
-    return createPush({ sender: createFcmSender(admin), store, log });
+        : createResilientStore(createFirestoreStore(getFirestore(app), FieldValue), memory, log);
+    return createPush({ sender: createFcmSender(getMessaging(app)), store, log });
   } catch (err) {
-    log.warn(
-      `[line] FIREBASE_SERVICE_ACCOUNT could not be used (${err.message}). Push is off.`
-    );
+    log.warn(`[line] FIREBASE_SERVICE_ACCOUNT could not be used (${err.message}). Push is off.`);
     return createPush({ log });
   }
 }
