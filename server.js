@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 const { AccessToken } = require('livekit-server-sdk');
+const { initFromEnv } = require('./push');
 
 const {
   LIVEKIT_API_KEY,
@@ -15,7 +16,8 @@ const {
   CONTACTS = 'Daniel,Moses,John',
 } = process.env;
 
-const RING_TIMEOUT_MS = Number(process.env.RING_TIMEOUT_MS) || 30000;
+// Long enough for a phone to be woken by a push message and open the app.
+const RING_TIMEOUT_MS = Number(process.env.RING_TIMEOUT_MS) || 45000;
 const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 // The people who can use the app. Set CONTACTS in .env to change them,
@@ -47,6 +49,10 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
+// Push messages (Firebase). Off unless FIREBASE_SERVICE_ACCOUNT is set.
+const push = initFromEnv();
+
+app.use(express.json({ limit: '8kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Serve the LiveKit browser library from node_modules, so the page does not
@@ -70,15 +76,37 @@ function emitTo(name, event, payload) {
 }
 
 function broadcastPresence() {
-  io.emit('presence', { online: [...online.values()].map((u) => u.name) });
+  io.emit('presence', {
+    online: [...online.values()].map((u) => u.name),
+    // People who are not connected right now but can be rung by a push message.
+    reachable: push.reachable(PEOPLE),
+  });
+}
+
+// Tells the callee's phones to stop ringing (caller hung up, someone answered, timed out).
+function pushStopRinging(call) {
+  if (call.pushed) {
+    call.pushed = false;
+    push.notify(call.to, { type: 'cancel', callId: call.id }, { ttlMs: 30000 });
+  }
 }
 
 function finishCall(call) {
   clearTimeout(call.timer);
+  pushStopRinging(call);
   calls.delete(call.id);
   for (const person of [call.from, call.to]) {
     if (userCall.get(key(person)) === call.id) userCall.delete(key(person));
   }
+}
+
+// Passcode check for the HTTP API. Returns true when the request may continue.
+function passcodeOk(req, res) {
+  if (APP_PASSCODE && !safeEqual(req.get('x-passcode') || '', APP_PASSCODE)) {
+    res.status(401).json({ error: 'Wrong passcode' });
+    return false;
+  }
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -89,8 +117,39 @@ app.get('/api/config', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, livekitConfigured: missing.length === 0, online: online.size });
+  res.json({
+    ok: true,
+    livekitConfigured: missing.length === 0,
+    online: online.size,
+    push: push.enabled,
+  });
 });
+
+// POST /api/push/register   { identity, token }   (header x-passcode)
+// POST /api/push/unregister { identity, token }
+// A phone sends its Firebase token here so it can be rung when the app is closed.
+function pushEndpoint(action) {
+  return async (req, res) => {
+    try {
+      if (!passcodeOk(req, res)) return;
+      const identity = canonical(String((req.body && req.body.identity) || ''));
+      const token = String((req.body && req.body.token) || '');
+      if (!identity) return res.status(400).json({ error: 'Unknown user' });
+      if (token.length < 20 || token.length > 4096) {
+        return res.status(400).json({ error: 'Invalid token' });
+      }
+      if (action === 'register') await push.register(identity, token);
+      else await push.unregister(identity, token);
+      broadcastPresence();
+      res.json({ ok: true, push: push.enabled });
+    } catch (err) {
+      console.error('[line] push endpoint error:', err);
+      res.status(500).json({ error: 'Could not save the push token' });
+    }
+  };
+}
+app.post('/api/push/register', pushEndpoint('register'));
+app.post('/api/push/unregister', pushEndpoint('unregister'));
 
 // GET /api/token?callId=...&identity=Daniel
 // A token is only issued to someone who is part of an accepted call.
@@ -101,9 +160,7 @@ app.get('/api/token', async (req, res) => {
         .status(500)
         .json({ error: `Server is missing LiveKit settings: ${missing.join(', ')}` });
     }
-    if (APP_PASSCODE && !safeEqual(req.get('x-passcode') || '', APP_PASSCODE)) {
-      return res.status(401).json({ error: 'Wrong passcode' });
-    }
+    if (!passcodeOk(req, res)) return;
 
     const identity = canonical(String(req.query.identity || ''));
     if (!identity) return res.status(400).json({ error: 'Unknown user' });
@@ -147,6 +204,8 @@ io.on('connection', (socket) => {
   if (existing) {
     const old = io.sockets.sockets.get(existing.sid);
     if (old) {
+      // Mark it first, so closing it does not end a call the new connection takes over.
+      old.data.replaced = true;
       old.emit('session:replaced');
       old.disconnect(true);
     }
@@ -154,13 +213,20 @@ io.on('connection', (socket) => {
   online.set(k, { name, sid: socket.id });
   broadcastPresence();
 
+  // A phone woken by a push message connects after the call started: ring it now.
+  const pending = calls.get(userCall.get(k));
+  if (pending && pending.state === 'ringing' && pending.to === name) {
+    socket.emit('call:incoming', { id: pending.id, from: pending.from });
+  }
+
   socket.on('call:invite', (data) => {
     const callee = canonical(data && data.to);
     if (!callee || key(callee) === k) {
       return socket.emit('call:unavailable', { to: data && data.to, reason: 'invalid' });
     }
     if (userCall.has(k)) return socket.emit('call:unavailable', { to: callee, reason: 'you-busy' });
-    if (!online.has(key(callee))) {
+    // Not connected is fine if the phone can be woken by a push message.
+    if (!online.has(key(callee)) && !push.has(callee)) {
       return socket.emit('call:unavailable', { to: callee, reason: 'offline' });
     }
     if (userCall.has(key(callee))) {
@@ -187,6 +253,15 @@ io.on('connection', (socket) => {
 
     socket.emit('call:ringing', { id: call.id, to: callee });
     emitTo(callee, 'call:incoming', { id: call.id, from: name });
+
+    if (push.has(callee)) {
+      call.pushed = true;
+      push.notify(
+        callee,
+        { type: 'incoming', callId: call.id, caller: name, ringMs: String(RING_TIMEOUT_MS) },
+        { ttlMs: RING_TIMEOUT_MS }
+      );
+    }
   });
 
   socket.on('call:accept', (data) => {
@@ -194,6 +269,7 @@ io.on('connection', (socket) => {
     if (!call || call.to !== name || call.state !== 'ringing') return;
     call.state = 'active';
     clearTimeout(call.timer);
+    pushStopRinging(call);
     emitTo(call.from, 'call:accepted', { id: call.id, peer: call.to });
     emitTo(call.to, 'call:accepted', { id: call.id, peer: call.from });
   });
@@ -207,8 +283,13 @@ io.on('connection', (socket) => {
 
   socket.on('call:cancel', (data) => {
     const call = calls.get(data && data.id);
-    if (!call || call.from !== name || call.state !== 'ringing') return;
-    emitTo(call.to, 'call:cancelled', { id: call.id, peer: call.from });
+    if (!call || call.from !== name) return;
+    if (call.state === 'active') {
+      // Cancel pressed at the very moment the other person answered: treat it as hanging up.
+      emitTo(call.to, 'call:ended', { id: call.id, reason: 'hangup', peer: name });
+    } else {
+      emitTo(call.to, 'call:cancelled', { id: call.id, peer: call.from });
+    }
     finishCall(call);
   });
 
@@ -221,11 +302,17 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    // Replaced by a newer connection from the same person: that one carries on.
+    if (socket.data.replaced) return;
+
     const entry = online.get(k);
     if (entry && entry.sid === socket.id) online.delete(k);
 
     const call = calls.get(userCall.get(k));
-    if (call) {
+    // A callee who can be rung by push keeps ringing while the app reconnects.
+    const stillRingingByPush =
+      call && call.state === 'ringing' && call.to === name && call.pushed;
+    if (call && !stillRingingByPush) {
       const other = call.from === name ? call.to : call.from;
       if (call.state === 'active') {
         emitTo(other, 'call:ended', { id: call.id, reason: 'disconnected', peer: name });
@@ -250,4 +337,12 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, io };
+// Load saved phone tokens, then tell people who can be rung. (Not when imported by tests.)
+if (require.main === module) {
+  push.load().then(() => {
+    console.log(`[line] push: ${push.enabled ? `on (${push.store.kind} tokens)` : 'off'}`);
+    broadcastPresence();
+  });
+}
+
+module.exports = { server, io, push };

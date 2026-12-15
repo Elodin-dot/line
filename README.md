@@ -6,7 +6,7 @@ A browser app-to-app voice call demo. Pick who you are, tap a contact, and their
 
 - **Real ringing:** the other person's screen shows an incoming call with Accept and Decline, and plays a ringtone. The caller hears a ringback tone and can cancel.
 - **Online status:** each contact shows a green dot when they have the app open.
-- **Clear outcomes:** offline, busy, declined, cancelled, missed (30 seconds with no answer) and ended calls each show a message.
+- **Clear outcomes:** offline, busy, declined, cancelled, missed (45 seconds with no answer) and ended calls each show a message.
 - **Safer tokens:** a call token is only issued to the two people in an accepted call, so nobody can join other people's rooms.
 - **Tests:** `npm test` runs automatic checks of all the ringing rules.
 
@@ -62,6 +62,27 @@ The server must keep running to ring people. Free hosting plans that put the app
 - The page asks the phone to keep the **screen awake** while a call rings or runs. Without this, Android Chrome stops sending your microphone as soon as the screen turns off. If you press the power button yourself, the phone still locks and the other person stops hearing you until you unlock it. Fixing that needs the native Android app (V2).
 - If the connection drops (network change, phone asleep, server restart), the page reconnects by itself, and again as soon as you come back to it. A banner shows "Reconnecting…" meanwhile.
 - **Free Render servers go to sleep** after a period with no visitors, and a sleeping server cannot ring anyone. As far as I know, Render's free plan sleeps after about 15 minutes of inactivity. To keep it awake while you test, a free uptime monitor (for example UptimeRobot) can request `https://YOUR-APP.onrender.com/api/health` every 5 minutes. A paid Render instance does not sleep.
+
+## Push (ringing when the app is closed) - V2 Stage 2
+
+The Android app can ring when it is closed or the phone is locked. This needs Firebase,
+and it is **off** until you add the key. The web app and normal calls work the same without it.
+
+1. In the Firebase console open your project -> **Build -> Firestore Database -> Create database**
+   (production mode, any region). This is where phone tokens are saved, so they survive Render
+   restarts and sleeps. Without it the server keeps them in memory and phones must open the app
+   again after a restart.
+2. **Project settings -> Service accounts -> Generate new private key.** This downloads a JSON file.
+   Treat it like a password.
+3. In Render -> your service -> **Environment**, add `FIREBASE_SERVICE_ACCOUNT` and paste the whole
+   JSON as the value. Save (Render restarts the service). Never put this file in git.
+4. Open `/api/health`. It should show `"push":true`.
+
+How it works: each phone sends its Firebase token to `POST /api/push/register` when it signs in.
+When someone calls a person who is not connected, the server sends a high-priority data message
+to that person's phones and keeps the call ringing. When the phone wakes and reconnects, the server
+sends the pending call again. When the caller hangs up, someone answers or the call times out,
+a "cancel" message stops the ringing.
 
 ## Known limits
 
