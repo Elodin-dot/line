@@ -82,7 +82,7 @@ function createResilientStore(primary, fallback, log) {
 }
 
 /* ---------------- FCM sender ---------------- */
-// send(tokens, data, { ttlMs }) -> { invalid: [tokens that no longer exist] }
+// send(tokens, data, { ttlMs }) -> { invalid: [tokens that no longer exist], sent, failures: [codes] }
 function createFcmSender(messaging) {
   return async function send(tokens, data, { ttlMs = 45000 } = {}) {
     const res = await messaging.sendEachForMulticast({
@@ -91,8 +91,10 @@ function createFcmSender(messaging) {
       android: { priority: 'high', ttl: ttlMs },
     });
     const invalid = [];
+    const failures = []; // error codes only, never the tokens
     res.responses.forEach((r, i) => {
       const code = r.error && r.error.code;
+      if (!r.success) failures.push(code || 'unknown');
       if (
         !r.success &&
         (code === 'messaging/registration-token-not-registered' ||
@@ -101,13 +103,14 @@ function createFcmSender(messaging) {
         invalid.push(tokens[i]);
       }
     });
-    return { invalid };
+    return { invalid, sent: res.successCount, failures };
   };
 }
 
 /* ---------------- the push manager ---------------- */
 function createPush({ sender = null, store = createMemoryStore(), log = console } = {}) {
   const tokens = new Map(); // key(name) -> Set(token)
+  const info = (m) => (typeof log.log === 'function' ? log.log(m) : undefined);
 
   const push = {
     sender,
@@ -131,7 +134,10 @@ function createPush({ sender = null, store = createMemoryStore(), log = console 
       const isNew = !set.has(token);
       set.add(token);
       tokens.set(key(name), set);
-      if (isNew) await push.store.add(name, token).catch((e) => log.warn(`[line] ${e.message}`));
+      if (isNew) {
+        info(`[line] push: phone registered for ${name} (${set.size} phone${set.size === 1 ? '' : 's'})`);
+        await push.store.add(name, token).catch((e) => log.warn(`[line] ${e.message}`));
+      }
       return isNew;
     },
 
@@ -158,6 +164,11 @@ function createPush({ sender = null, store = createMemoryStore(), log = console 
       const list = [...tokens.get(key(name))];
       try {
         const out = (await push.sender(list, data, { ttlMs })) || {};
+        const bad = out.failures || [];
+        info(
+          `[line] push: ${data.type} to ${name}: ${out.sent ?? list.length - bad.length} sent, ` +
+            `${bad.length} failed${bad.length ? ` (${[...new Set(bad)].join(', ')})` : ''}`
+        );
         for (const t of out.invalid || []) await push.unregister(name, t);
       } catch (err) {
         log.warn(`[line] Push to ${name} failed: ${err.message}`);

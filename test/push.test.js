@@ -384,3 +384,17 @@ test('startup with a real-shaped service account turns push on (no network neede
   assert.equal(p.enabled, true);
   assert.equal(p.store.kind, 'firestore');
 });
+
+test('push logs what happened to each send, without tokens', async () => {
+  const { createPush } = require('../push');
+  const lines = [];
+  const log = { warn: (m) => lines.push(m), log: (m) => lines.push(m) };
+  const sender = async () => ({ invalid: [], sent: 0, failures: ['messaging/third-party-auth-error'] });
+  const push = createPush({ sender, log });
+  await push.register('Dan', 'secret-token-value-1234567890');
+  await push.notify('Dan', { type: 'incoming', callId: 'c1' });
+  const text = lines.join('\n');
+  assert.match(text, /phone registered for Dan \(1 phone\)/);
+  assert.match(text, /incoming to Dan: 0 sent, 1 failed \(messaging\/third-party-auth-error\)/);
+  assert.ok(!text.includes('secret-token-value'), 'tokens must never be logged');
+});
