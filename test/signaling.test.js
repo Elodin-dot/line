@@ -87,6 +87,44 @@ test('contacts: search, add, remove', async () => {
   assert.ok(!me.contacts.includes('Moses') && me.contacts.includes('Bob'));
 });
 
+test('you can call back someone who rang you, even if you never added them', async () => {
+  await h.signup('Dana');
+  await h.signup('Eli');
+  await h.signup('Fay');
+  await api('POST', '/api/contacts', { username: 'Eli' }, 'Dana'); // one way: Eli never added Dana
+  const dana = await login('Dana');
+  const eli = await login('Eli');
+
+  // Before any call, Eli cannot ring Dana.
+  const before = waitFor(eli, 'call:unavailable');
+  eli.emit('call:invite', { to: 'Dana' });
+  assert.equal((await before).reason, 'invalid');
+
+  // Dana rings Eli and gives up: a missed call for Eli.
+  const id = await ring(dana, eli, 'Eli');
+  const cancelled = waitFor(eli, 'call:cancelled');
+  dana.emit('call:cancel', { id });
+  await cancelled;
+  for (let i = 0; i < 100; i++) {
+    const calls = (await (await api('GET', '/api/history', null, 'Eli')).json()).calls;
+    if (calls.length) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+
+  // Now Eli can call Dana back.
+  const back = await ring(eli, dana, 'Dana');
+  const stop = waitFor(dana, 'call:cancelled');
+  eli.emit('call:cancel', { id: back });
+  await stop;
+
+  // But someone who never rang Eli is still refused.
+  const nope = waitFor(eli, 'call:unavailable');
+  eli.emit('call:invite', { to: 'Fay' });
+  assert.equal((await nope).reason, 'invalid');
+  dana.disconnect();
+  eli.disconnect();
+});
+
 test('you can only call people you have added', async () => {
   const a = await login('Alice');
   const reply = waitFor(a, 'call:unavailable');

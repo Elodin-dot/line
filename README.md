@@ -104,3 +104,8 @@ a "cancel" message stops the ringing.
 - Accounts are stored in Firestore when `FIREBASE_SERVICE_ACCOUNT` is set and the database exists. Otherwise they
   live in memory and are lost on every restart. `/api/health` shows `"accounts": "firestore"` or `"memory"`.
 - Sign-up and sign-in attempts are rate limited per address.
+
+## V3.1
+
+- **Call back anyone who rang you.** If someone rings you and you miss it, you can call them back from Recent even if you never added them. People who have never rung you still have to be added first.
+- **Missed-call notifications.** When a call is not answered (it times out, or the caller gives up), the callee's phone gets a quiet "Missed call" notification. Declined and answered calls do not. Needs the Android app and push to be on.

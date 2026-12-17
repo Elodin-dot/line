@@ -121,6 +121,17 @@ function pushStopRinging(call) {
   }
 }
 
+// True when `other` has rung `name` recently (their history has an incoming call from them).
+async function hasCalledMe(name, other) {
+  try {
+    const list = await users.history(name, 50);
+    return list.some((e) => e.direction === 'in' && key(e.peer) === key(other));
+  } catch (err) {
+    console.warn(`[line] call-back check failed: ${err.message}`);
+    return false;
+  }
+}
+
 function recordHistory(call, outcome) {
   const duration = call.answeredAt ? Math.max(0, Math.round((Date.now() - call.answeredAt) / 1000)) : 0;
   const base = { id: call.id, outcome, at: call.createdAt, duration };
@@ -130,10 +141,21 @@ function recordHistory(call, outcome) {
   write(call.to, { ...base, peer: call.from, direction: 'in' });
 }
 
+// Leaves a "missed call" notification on the callee's phone (the app shows it).
+function pushMissed(call) {
+  push.notify(
+    call.to,
+    { type: 'missed', callId: call.id, caller: call.from, at: String(call.createdAt) },
+    { ttlMs: 24 * 3600 * 1000 }
+  );
+}
+
 // outcome: 'answered' | 'missed' | 'declined' | 'cancelled'
-function finishCall(call, outcome) {
+// missed: the callee never got to answer (nobody picked up, or the caller gave up first).
+function finishCall(call, outcome, { missed = false } = {}) {
   clearTimeout(call.timer);
   pushStopRinging(call);
+  if (missed) pushMissed(call);
   if (calls.get(call.id) === call) recordHistory(call, outcome);
   calls.delete(call.id);
   for (const person of [call.from, call.to]) {
@@ -416,7 +438,11 @@ io.on('connection', (socket) => {
       console.error('[line] invite lookup failed:', err);
     }
     const mine = contactsCache.get(k) || new Set();
-    if (!callee || key(callee.username) === k || !mine.has(callee.username)) {
+    if (!callee || key(callee.username) === k) {
+      return socket.emit('call:unavailable', { to: wanted, reason: 'invalid' });
+    }
+    // You can ring your contacts, and call back anyone who has rung you (even if missed).
+    if (!mine.has(callee.username) && !(await hasCalledMe(name, callee.username))) {
       return socket.emit('call:unavailable', { to: wanted, reason: 'invalid' });
     }
     const calleeName = callee.username;
@@ -442,7 +468,7 @@ io.on('connection', (socket) => {
       if (calls.get(call.id) !== call || call.state !== 'ringing') return;
       emitTo(call.from, 'call:missed', { id: call.id, role: 'caller', peer: call.to });
       emitTo(call.to, 'call:missed', { id: call.id, role: 'callee', peer: call.from });
-      finishCall(call, 'missed');
+      finishCall(call, 'missed', { missed: true });
     }, RING_TIMEOUT_MS);
 
     calls.set(call.id, call);
@@ -501,7 +527,7 @@ io.on('connection', (socket) => {
       finishCall(call, 'answered');
     } else {
       emitTo(call.to, 'call:cancelled', { id: call.id, peer: call.from });
-      finishCall(call, 'cancelled');
+      finishCall(call, 'cancelled', { missed: call.state === 'ringing' });
     }
   });
 
@@ -510,7 +536,9 @@ io.on('connection', (socket) => {
     if (!call || (call.from !== name && call.to !== name)) return;
     const other = call.from === name ? call.to : call.from;
     emitTo(other, 'call:ended', { id: call.id, reason: 'hangup', peer: name });
-    finishCall(call, call.state === 'active' ? 'answered' : 'cancelled');
+    finishCall(call, call.state === 'active' ? 'answered' : 'cancelled', {
+      missed: call.state === 'ringing' && call.from === name,
+    });
   });
 
   socket.on('disconnect', () => {
@@ -531,7 +559,7 @@ io.on('connection', (socket) => {
         finishCall(call, 'answered');
       } else if (call.from === name) {
         emitTo(other, 'call:cancelled', { id: call.id, peer: name });
-        finishCall(call, 'cancelled');
+        finishCall(call, 'cancelled', { missed: call.state === 'ringing' });
       } else {
         emitTo(other, 'call:declined', { id: call.id, peer: name });
         finishCall(call, 'declined');

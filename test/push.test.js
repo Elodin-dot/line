@@ -138,8 +138,11 @@ test('caller cancels: the callee phone is told to stop ringing', async () => {
   })();
   await until(() => pushesTo(TOKEN_BOB).length === 1, 'incoming push');
   alice.emit('call:cancel', { id });
-  await until(() => pushesTo(TOKEN_BOB).length === 2, 'cancel push');
-  assert.deepEqual(pushesTo(TOKEN_BOB)[1].data, { type: 'cancel', callId: id });
+  await until(() => pushesTo(TOKEN_BOB).some((p) => p.data.type === 'cancel'), 'cancel push');
+  const cancel = pushesTo(TOKEN_BOB).find((p) => p.data.type === 'cancel');
+  assert.deepEqual(cancel.data, { type: 'cancel', callId: id });
+  // Giving up before it is answered also leaves a missed-call note for Bob.
+  await until(() => pushesTo(TOKEN_BOB).some((p) => p.data.type === 'missed'), 'missed push');
   alice.disconnect();
 });
 
@@ -153,6 +156,55 @@ test('nobody answers: caller is told, and the ring is stopped by push', async ()
   assert.deepEqual(missed, { id, role: 'caller', peer: 'Bob' });
   await until(() => pushesTo(TOKEN_BOB).some((p) => p.data.type === 'cancel'), 'cancel push');
   alice.disconnect();
+});
+
+const missedPush = (id) =>
+  pushesTo(TOKEN_BOB).find((p) => p.data.type === 'missed' && (!id || p.data.callId === id));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('a missed call leaves a "missed call" push; declined and answered calls do not', async () => {
+  const alice = await login('Alice');
+
+  // 1. Nobody answers.
+  sent.length = 0;
+  let ringing = waitFor(alice, 'call:ringing');
+  alice.emit('call:invite', { to: 'Bob' });
+  const first = (await ringing).id;
+  await waitFor(alice, 'call:missed', 2500);
+  await until(() => missedPush(first), 'missed push after a timeout');
+  const m = missedPush(first);
+  assert.equal(m.data.caller, 'Alice');
+  assert.ok(m.opts.ttlMs >= 3600 * 1000, 'it should stay deliverable for a long while');
+
+  // 2. The caller gives up before it is answered.
+  sent.length = 0;
+  ringing = waitFor(alice, 'call:ringing');
+  alice.emit('call:invite', { to: 'Bob' });
+  const second = (await ringing).id;
+  alice.emit('call:cancel', { id: second });
+  await until(() => missedPush(second), 'missed push after the caller cancels');
+
+  // 3. The callee declines: nothing to be told about.
+  sent.length = 0;
+  const bob = await login('Bob');
+  let incoming = waitFor(bob, 'call:incoming');
+  alice.emit('call:invite', { to: 'Bob' });
+  bob.emit('call:decline', { id: (await incoming).id });
+  await pause(250);
+  assert.equal(missedPush(), undefined, 'a declined call is not a missed call');
+
+  // 4. The callee answers: not missed either.
+  sent.length = 0;
+  incoming = waitFor(bob, 'call:incoming');
+  alice.emit('call:invite', { to: 'Bob' });
+  const answered = (await incoming).id;
+  bob.emit('call:accept', { id: answered });
+  await waitFor(alice, 'call:accepted');
+  alice.emit('call:end', { id: answered });
+  await pause(250);
+  assert.equal(missedPush(), undefined, 'an answered call is not a missed call');
+  alice.disconnect();
+  bob.disconnect();
 });
 
 test('a callee whose app drops its connection keeps ringing, and gets the call again', async () => {
