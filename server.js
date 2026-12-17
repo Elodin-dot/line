@@ -151,6 +151,25 @@ function pushEndpoint(action) {
 app.post('/api/push/register', pushEndpoint('register'));
 app.post('/api/push/unregister', pushEndpoint('unregister'));
 
+// POST /api/push/test { identity }   (header x-passcode)
+// Sends a pretend incoming call to that person's phones after 10 seconds, so ringing
+// with the phone locked can be tested without a second device.
+app.post('/api/push/test', (req, res) => {
+  if (!passcodeOk(req, res)) return;
+  const identity = canonical(String((req.body && req.body.identity) || ''));
+  if (!identity) return res.status(400).json({ error: 'Unknown user' });
+  if (!push.has(identity)) {
+    return res.status(409).json({ error: 'This phone is not registered for push yet' });
+  }
+  console.log(`[line] push: test call to ${identity} in 10 seconds`);
+  setTimeout(() => {
+    const callId = `test-${Date.now()}`;
+    push.notify(identity, { type: 'incoming', callId, caller: 'Test call', ringMs: '20000' }, { ttlMs: 30000 });
+    setTimeout(() => push.notify(identity, { type: 'cancel', callId }, { ttlMs: 30000 }), 22000);
+  }, 10000).unref?.();
+  res.json({ ok: true });
+});
+
 // GET /api/token?callId=...&identity=Daniel
 // A token is only issued to someone who is part of an accepted call.
 app.get('/api/token', async (req, res) => {

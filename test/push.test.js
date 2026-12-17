@@ -398,3 +398,17 @@ test('push logs what happened to each send, without tokens', async () => {
   assert.match(text, /incoming to Dan: 0 sent, 1 failed \(messaging\/third-party-auth-error\)/);
   assert.ok(!text.includes('secret-token-value'), 'tokens must never be logged');
 });
+
+test('the push test endpoint checks the passcode and that a phone is registered', async () => {
+  const post = (body, pass) =>
+    fetch(`${base}/api/push/test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(pass ? { 'x-passcode': pass } : {}) },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await post({ identity: 'Daniel' }, 'wrong')).status, 401);
+  assert.equal((await post({ identity: 'Nobody' }, 'pw')).status, 400);
+  const unregistered = ['Alice', 'Bob', 'Cara'].find((n) => !push.has(n));
+  assert.ok(unregistered, 'at least one test person has no phone registered');
+  assert.equal((await post({ identity: unregistered }, 'pw')).status, 409);
+});
