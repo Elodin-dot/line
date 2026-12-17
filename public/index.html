@@ -10,16 +10,27 @@
 <body>
   <main class="app">
 
-    <!-- Screen 1: who are you -->
+    <!-- Screen 1: sign in or create an account -->
     <section id="screen-login" class="screen active">
       <h1 class="brand">Line</h1>
-      <p class="sub">Choose who you are</p>
-      <div id="identity-list" class="list"></div>
-      <label id="passcode-wrap" class="field" hidden>
-        <span>Passcode</span>
-        <input id="passcode" type="password" autocomplete="off" />
-      </label>
-      <p id="login-error" class="error" role="alert"></p>
+      <p id="auth-title" class="sub">Sign in</p>
+      <form id="auth-form" novalidate>
+        <label class="field">
+          <span>Username</span>
+          <input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="password" type="password" autocomplete="current-password" />
+        </label>
+        <label id="invite-wrap" class="field" hidden>
+          <span>Invite code</span>
+          <input id="invite" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </label>
+        <p id="login-error" class="error" role="alert"></p>
+        <button id="auth-submit" class="primary" type="submit">Sign in</button>
+      </form>
+      <button id="auth-toggle" class="link" type="button">New here? Create an account</button>
     </section>
 
     <!-- Screen 2: contacts -->
@@ -29,10 +40,31 @@
           <p class="sub">Signed in as</p>
           <h2 id="me-name"></h2>
         </div>
-        <button id="switch-btn" class="link">Switch</button>
+        <button id="switch-btn" class="link">Sign out</button>
       </header>
       <p id="conn-status" class="notice" hidden>Connecting…</p>
-      <div id="contact-list" class="list"></div>
+      <div class="tabs">
+        <button id="tab-contacts" class="tab active" type="button">Contacts</button>
+        <button id="tab-add" class="tab" type="button">Add</button>
+        <button id="tab-history" class="tab" type="button">Recent</button>
+      </div>
+      <div id="pane-contacts">
+        <div id="contact-list" class="list"></div>
+        <p id="contacts-empty" class="sub" hidden>No contacts yet. Open the Add tab and search for a friend's username.</p>
+        <p class="hint">Right-click or hold a name to remove it.</p>
+      </div>
+      <div id="pane-add" hidden>
+        <label class="field">
+          <span>Search by username</span>
+          <input id="search" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </label>
+        <div id="search-results" class="list"></div>
+        <p id="search-hint" class="sub">Type at least 2 letters of their username.</p>
+      </div>
+      <div id="pane-history" hidden>
+        <div id="history-list" class="list"></div>
+        <p id="history-empty" class="sub" hidden>No calls yet.</p>
+      </div>
       <p id="contacts-notice" class="notice" role="status"></p>
       <p id="contacts-error" class="error" role="alert"></p>
     </section>

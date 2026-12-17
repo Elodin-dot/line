@@ -6,25 +6,28 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { AccessToken } = require('livekit-server-sdk');
 const { initFromEnv } = require('./push');
+const {
+  NAME_RE,
+  key,
+  hashPassword,
+  verifyPassword,
+  createTokens,
+  createLimiter,
+  createMemoryUserStore,
+  chooseUserStore,
+} = require('./accounts');
 
 const {
   LIVEKIT_API_KEY,
   LIVEKIT_API_SECRET,
   LIVEKIT_URL,
-  APP_PASSCODE = '',
+  APP_PASSCODE = '', // now the invite code needed to create an account (optional)
+  AUTH_SECRET = '', // signs sign-in tokens; defaults to something derived from the LiveKit secret
   PORT = 5000,
-  CONTACTS = 'Daniel,Moses,John',
 } = process.env;
 
 // Long enough for a phone to be woken by a push message and open the app.
 const RING_TIMEOUT_MS = Number(process.env.RING_TIMEOUT_MS) || 45000;
-const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
-
-// The people who can use the app. Set CONTACTS in .env to change them,
-// for example CONTACTS=Daniel,Moses,John,Esther
-const PEOPLE = CONTACTS.split(',')
-  .map((n) => n.trim())
-  .filter((n) => NAME_RE.test(n));
 
 const missing = ['LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_URL'].filter(
   (k) => !process.env[k]
@@ -36,21 +39,32 @@ if (missing.length) {
   );
 }
 
-const key = (name) => String(name).toLowerCase();
-const canonical = (name) => PEOPLE.find((p) => key(p) === key(name || ''));
-
 function safeEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a)).digest();
   const hb = crypto.createHash('sha256').update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 }
 
+const signingSecret =
+  AUTH_SECRET ||
+  (LIVEKIT_API_SECRET
+    ? crypto.createHmac('sha256', LIVEKIT_API_SECRET).update('line-auth-v1').digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
+if (!AUTH_SECRET && !LIVEKIT_API_SECRET) {
+  console.warn('[line] No AUTH_SECRET: people will be signed out whenever the server restarts.');
+}
+const tokens = createTokens(signingSecret);
+
 const app = express();
+app.set('trust proxy', true); // behind Render and Cloudflare
 const server = http.createServer(app);
 const io = new Server(server);
 
 // Push messages (Firebase). Off unless FIREBASE_SERVICE_ACCOUNT is set.
 const push = initFromEnv();
+
+// Accounts. Starts in memory so tests and early requests work; replaced by Firestore at startup.
+let users = createMemoryUserStore();
 
 app.use(express.json({ limit: '8kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -67,20 +81,36 @@ app.get('/vendor/livekit-client.js', (req, res) => {
 /* Live state (kept in memory: it resets whenever the server restarts) */
 /* ------------------------------------------------------------------ */
 const online = new Map(); // key(name) -> { name, sid }
-const calls = new Map(); // callId -> { id, from, to, state: 'ringing' | 'active', timer }
+const calls = new Map(); // callId -> { id, from, to, state: 'ringing' | 'active', timer, ... }
 const userCall = new Map(); // key(name) -> callId
+const contactsCache = new Map(); // key(name) -> Set of contact usernames
+
+async function contactsOf(name) {
+  const k = key(name);
+  if (!contactsCache.has(k)) {
+    const u = await users.get(name);
+    contactsCache.set(k, new Set(u ? u.contacts : []));
+  }
+  return contactsCache.get(k);
+}
 
 function emitTo(name, event, payload) {
   const entry = online.get(key(name));
   if (entry) io.to(entry.sid).emit(event, payload);
 }
 
+// Each person only sees the presence of their own contacts.
+function presenceFor(name) {
+  const list = [...(contactsCache.get(key(name)) || [])];
+  return {
+    online: list.filter((c) => online.has(key(c))),
+    // People who can be rung by a push message (also true while they are connected).
+    reachable: list.filter((c) => push.has(c)),
+  };
+}
+
 function broadcastPresence() {
-  io.emit('presence', {
-    online: [...online.values()].map((u) => u.name),
-    // People who are not connected right now but can be rung by a push message.
-    reachable: push.reachable(PEOPLE),
-  });
+  for (const entry of online.values()) io.to(entry.sid).emit('presence', presenceFor(entry.name));
 }
 
 // Tells the callee's phones to stop ringing (caller hung up, someone answered, timed out).
@@ -91,29 +121,57 @@ function pushStopRinging(call) {
   }
 }
 
-function finishCall(call) {
+function recordHistory(call, outcome) {
+  const duration = call.answeredAt ? Math.max(0, Math.round((Date.now() - call.answeredAt) / 1000)) : 0;
+  const base = { id: call.id, outcome, at: call.createdAt, duration };
+  const write = (who, entry) =>
+    users.addHistory(who, entry).catch((e) => console.warn(`[line] history not saved: ${e.message}`));
+  write(call.from, { ...base, peer: call.to, direction: 'out' });
+  write(call.to, { ...base, peer: call.from, direction: 'in' });
+}
+
+// outcome: 'answered' | 'missed' | 'declined' | 'cancelled'
+function finishCall(call, outcome) {
   clearTimeout(call.timer);
   pushStopRinging(call);
+  if (calls.get(call.id) === call) recordHistory(call, outcome);
   calls.delete(call.id);
   for (const person of [call.from, call.to]) {
     if (userCall.get(key(person)) === call.id) userCall.delete(key(person));
   }
 }
 
-// Passcode check for the HTTP API. Returns true when the request may continue.
-function passcodeOk(req, res) {
-  if (APP_PASSCODE && !safeEqual(req.get('x-passcode') || '', APP_PASSCODE)) {
-    res.status(401).json({ error: 'Wrong passcode' });
-    return false;
-  }
-  return true;
-}
-
 /* ------------------------------------------------------------------ */
 /* HTTP API                                                            */
 /* ------------------------------------------------------------------ */
+const signupLimiter = createLimiter({
+  max: Number(process.env.SIGNUPS_PER_HOUR) || 10,
+  windowMs: 3600 * 1000,
+});
+const loginLimiter = createLimiter({
+  max: Number(process.env.LOGIN_ATTEMPTS) || 15,
+  windowMs: 10 * 60 * 1000,
+});
+
+function requireUser(req, res, next) {
+  const m = /^Bearer (.+)$/.exec(req.get('authorization') || '');
+  const name = m && tokens.verify(m[1]);
+  if (!name) return res.status(401).json({ error: 'Please sign in again' });
+  req.user = name;
+  next();
+}
+
+const wrap = (fn) => async (req, res) => {
+  try {
+    await fn(req, res);
+  } catch (err) {
+    console.error('[line] request failed:', err);
+    if (!res.headersSent) res.status(500).json({ error: 'Something went wrong on the server' });
+  }
+};
+
 app.get('/api/config', (req, res) => {
-  res.json({ passcodeRequired: Boolean(APP_PASSCODE), people: PEOPLE });
+  res.json({ inviteRequired: Boolean(APP_PASSCODE) });
 });
 
 app.get('/api/health', (req, res) => {
@@ -122,42 +180,154 @@ app.get('/api/health', (req, res) => {
     livekitConfigured: missing.length === 0,
     online: online.size,
     push: push.enabled,
+    accounts: users.kind,
   });
 });
 
-// POST /api/push/register   { identity, token }   (header x-passcode)
-// POST /api/push/unregister { identity, token }
+// POST /api/signup { username, password, invite }  ->  { token, username }
+app.post(
+  '/api/signup',
+  wrap(async (req, res) => {
+    if (!signupLimiter.take(req.ip)) {
+      return res.status(429).json({ error: 'Too many sign-ups from here. Try again later.' });
+    }
+    const { username, password, invite } = req.body || {};
+    if (APP_PASSCODE && !safeEqual(invite || '', APP_PASSCODE)) {
+      return res.status(401).json({ error: 'Wrong invite code' });
+    }
+    if (typeof username !== 'string' || !NAME_RE.test(username)) {
+      return res.status(400).json({ error: 'Username: 3 to 24 letters, numbers, - or _' });
+    }
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be 8 to 128 characters' });
+    }
+    const made = await users.create({
+      username,
+      ...(await hashPassword(password)),
+      contacts: [],
+      createdAt: Date.now(),
+    });
+    if (!made) return res.status(409).json({ error: 'That username is taken' });
+    res.json({ token: tokens.sign(username), username });
+  })
+);
+
+// POST /api/login { username, password }  ->  { token, username }
+app.post(
+  '/api/login',
+  wrap(async (req, res) => {
+    const { username, password } = req.body || {};
+    const id = `${req.ip}|${key(username || '')}`;
+    if (!loginLimiter.take(id)) {
+      return res.status(429).json({ error: 'Too many tries. Wait a few minutes.' });
+    }
+    const bad = () => res.status(401).json({ error: 'Wrong username or password' });
+    if (typeof username !== 'string' || typeof password !== 'string' || !NAME_RE.test(username)) {
+      return bad();
+    }
+    const user = await users.get(username);
+    if (!user) {
+      await hashPassword(password); // similar timing whether or not the name exists
+      return bad();
+    }
+    if (!(await verifyPassword(password, user))) return bad();
+    res.json({ token: tokens.sign(user.username), username: user.username });
+  })
+);
+
+// GET /api/me  ->  { username, contacts }
+app.get(
+  '/api/me',
+  requireUser,
+  wrap(async (req, res) => {
+    const user = await users.get(req.user);
+    if (!user) return res.status(401).json({ error: 'Please sign in again' });
+    contactsCache.set(key(user.username), new Set(user.contacts));
+    res.json({ username: user.username, contacts: [...user.contacts].sort(byName) });
+  })
+);
+
+const byName = (a, b) => key(a).localeCompare(key(b));
+
+// GET /api/users/search?q=mos  ->  { users: [{ username, added }] }
+app.get(
+  '/api/users/search',
+  requireUser,
+  wrap(async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2 || !/^[A-Za-z0-9_-]+$/.test(q)) return res.json({ users: [] });
+    const mine = await contactsOf(req.user);
+    const found = (await users.search(q, 12)).filter((n) => key(n) !== key(req.user));
+    res.json({ users: found.map((username) => ({ username, added: mine.has(username) })) });
+  })
+);
+
+// POST /api/contacts { username }   DELETE /api/contacts/:username   ->  { contacts }
+app.post(
+  '/api/contacts',
+  requireUser,
+  wrap(async (req, res) => {
+    const wanted = String((req.body && req.body.username) || '');
+    const person = NAME_RE.test(wanted) ? await users.get(wanted) : null;
+    if (!person || key(person.username) === key(req.user)) {
+      return res.status(404).json({ error: 'No such person' });
+    }
+    const mine = await contactsOf(req.user);
+    if (!mine.has(person.username)) {
+      await users.addContact(req.user, person.username);
+      mine.add(person.username);
+    }
+    broadcastPresence();
+    res.json({ contacts: [...mine].sort(byName) });
+  })
+);
+
+app.delete(
+  '/api/contacts/:username',
+  requireUser,
+  wrap(async (req, res) => {
+    const mine = await contactsOf(req.user);
+    const existing = [...mine].find((c) => key(c) === key(req.params.username));
+    if (existing) {
+      await users.removeContact(req.user, existing);
+      mine.delete(existing);
+    }
+    broadcastPresence();
+    res.json({ contacts: [...mine].sort(byName) });
+  })
+);
+
+// GET /api/history  ->  { calls: [{ id, peer, direction, outcome, at, duration }] }
+app.get(
+  '/api/history',
+  requireUser,
+  wrap(async (req, res) => {
+    res.json({ calls: await users.history(req.user, 50) });
+  })
+);
+
+// POST /api/push/register   { token }     POST /api/push/unregister { token }
 // A phone sends its Firebase token here so it can be rung when the app is closed.
 function pushEndpoint(action) {
-  return async (req, res) => {
-    try {
-      if (!passcodeOk(req, res)) return;
-      const identity = canonical(String((req.body && req.body.identity) || ''));
-      const token = String((req.body && req.body.token) || '');
-      if (!identity) return res.status(400).json({ error: 'Unknown user' });
-      if (token.length < 20 || token.length > 4096) {
-        return res.status(400).json({ error: 'Invalid token' });
-      }
-      if (action === 'register') await push.register(identity, token);
-      else await push.unregister(identity, token);
-      broadcastPresence();
-      res.json({ ok: true, push: push.enabled });
-    } catch (err) {
-      console.error('[line] push endpoint error:', err);
-      res.status(500).json({ error: 'Could not save the push token' });
+  return wrap(async (req, res) => {
+    const token = String((req.body && req.body.token) || '');
+    if (token.length < 20 || token.length > 4096) {
+      return res.status(400).json({ error: 'Invalid token' });
     }
-  };
+    if (action === 'register') await push.register(req.user, token);
+    else await push.unregister(req.user, token);
+    broadcastPresence();
+    res.json({ ok: true, push: push.enabled });
+  });
 }
-app.post('/api/push/register', pushEndpoint('register'));
-app.post('/api/push/unregister', pushEndpoint('unregister'));
+app.post('/api/push/register', requireUser, pushEndpoint('register'));
+app.post('/api/push/unregister', requireUser, pushEndpoint('unregister'));
 
-// POST /api/push/test { identity }   (header x-passcode)
-// Sends a pretend incoming call to that person's phones after 10 seconds, so ringing
+// POST /api/push/test
+// Sends a pretend incoming call to your own phones after 10 seconds, so ringing
 // with the phone locked can be tested without a second device.
-app.post('/api/push/test', (req, res) => {
-  if (!passcodeOk(req, res)) return;
-  const identity = canonical(String((req.body && req.body.identity) || ''));
-  if (!identity) return res.status(400).json({ error: 'Unknown user' });
+app.post('/api/push/test', requireUser, (req, res) => {
+  const identity = req.user;
   if (!push.has(identity)) {
     return res.status(409).json({ error: 'This phone is not registered for push yet' });
   }
@@ -170,20 +340,18 @@ app.post('/api/push/test', (req, res) => {
   res.json({ ok: true });
 });
 
-// GET /api/token?callId=...&identity=Daniel
+// GET /api/token?callId=...
 // A token is only issued to someone who is part of an accepted call.
-app.get('/api/token', async (req, res) => {
-  try {
+app.get(
+  '/api/token',
+  requireUser,
+  wrap(async (req, res) => {
     if (missing.length) {
       return res
         .status(500)
         .json({ error: `Server is missing LiveKit settings: ${missing.join(', ')}` });
     }
-    if (!passcodeOk(req, res)) return;
-
-    const identity = canonical(String(req.query.identity || ''));
-    if (!identity) return res.status(400).json({ error: 'Unknown user' });
-
+    const identity = req.user;
     const call = calls.get(String(req.query.callId || ''));
     if (!call || call.state !== 'active' || (call.from !== identity && call.to !== identity)) {
       return res.status(403).json({ error: 'There is no active call for you' });
@@ -194,24 +362,25 @@ app.get('/api/token', async (req, res) => {
     at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true });
 
     res.json({ token: await at.toJwt(), url: LIVEKIT_URL, room });
-  } catch (err) {
-    console.error('[line] token error:', err);
-    res.status(500).json({ error: 'Could not create call token' });
-  }
-});
+  })
+);
 
 /* ------------------------------------------------------------------ */
 /* Signaling (ringing)                                                 */
 /* ------------------------------------------------------------------ */
-io.use((socket, next) => {
-  const { identity, passcode } = socket.handshake.auth || {};
-  const name = canonical(identity);
-  if (!name) return next(new Error('unknown user'));
-  if (APP_PASSCODE && !safeEqual(passcode || '', APP_PASSCODE)) {
-    return next(new Error('wrong passcode'));
+io.use(async (socket, next) => {
+  try {
+    const name = tokens.verify((socket.handshake.auth || {}).token);
+    if (!name) return next(new Error('please sign in'));
+    const user = await users.get(name);
+    if (!user) return next(new Error('please sign in'));
+    socket.data.name = user.username;
+    contactsCache.set(key(user.username), new Set(user.contacts));
+    next();
+  } catch (err) {
+    console.error('[line] socket sign-in failed:', err);
+    next(new Error('server error'));
   }
-  socket.data.name = name;
-  next();
 });
 
 io.on('connection', (socket) => {
@@ -238,45 +407,55 @@ io.on('connection', (socket) => {
     socket.emit('call:incoming', { id: pending.id, from: pending.from });
   }
 
-  socket.on('call:invite', (data) => {
-    const callee = canonical(data && data.to);
-    if (!callee || key(callee) === k) {
-      return socket.emit('call:unavailable', { to: data && data.to, reason: 'invalid' });
+  socket.on('call:invite', async (data) => {
+    const wanted = String((data && data.to) || '');
+    let callee = null;
+    try {
+      callee = NAME_RE.test(wanted) ? await users.get(wanted) : null;
+    } catch (err) {
+      console.error('[line] invite lookup failed:', err);
     }
-    if (userCall.has(k)) return socket.emit('call:unavailable', { to: callee, reason: 'you-busy' });
+    const mine = contactsCache.get(k) || new Set();
+    if (!callee || key(callee.username) === k || !mine.has(callee.username)) {
+      return socket.emit('call:unavailable', { to: wanted, reason: 'invalid' });
+    }
+    const calleeName = callee.username;
+    if (userCall.has(k)) return socket.emit('call:unavailable', { to: calleeName, reason: 'you-busy' });
     // Not connected is fine if the phone can be woken by a push message.
-    if (!online.has(key(callee)) && !push.has(callee)) {
-      return socket.emit('call:unavailable', { to: callee, reason: 'offline' });
+    if (!online.has(key(calleeName)) && !push.has(calleeName)) {
+      return socket.emit('call:unavailable', { to: calleeName, reason: 'offline' });
     }
-    if (userCall.has(key(callee))) {
-      return socket.emit('call:unavailable', { to: callee, reason: 'busy' });
+    if (userCall.has(key(calleeName))) {
+      return socket.emit('call:unavailable', { to: calleeName, reason: 'busy' });
     }
 
     const call = {
       id: crypto.randomBytes(8).toString('hex'),
       from: name,
-      to: callee,
+      to: calleeName,
       state: 'ringing',
+      createdAt: Date.now(),
+      answeredAt: 0,
       timer: null,
     };
     call.timer = setTimeout(() => {
       if (calls.get(call.id) !== call || call.state !== 'ringing') return;
       emitTo(call.from, 'call:missed', { id: call.id, role: 'caller', peer: call.to });
       emitTo(call.to, 'call:missed', { id: call.id, role: 'callee', peer: call.from });
-      finishCall(call);
+      finishCall(call, 'missed');
     }, RING_TIMEOUT_MS);
 
     calls.set(call.id, call);
     userCall.set(k, call.id);
-    userCall.set(key(callee), call.id);
+    userCall.set(key(calleeName), call.id);
 
-    socket.emit('call:ringing', { id: call.id, to: callee });
-    emitTo(callee, 'call:incoming', { id: call.id, from: name });
+    socket.emit('call:ringing', { id: call.id, to: calleeName });
+    emitTo(calleeName, 'call:incoming', { id: call.id, from: name });
 
-    if (push.has(callee)) {
+    if (push.has(calleeName)) {
       call.pushed = true;
       push.notify(
-        callee,
+        calleeName,
         { type: 'incoming', callId: call.id, caller: name, ringMs: String(RING_TIMEOUT_MS) },
         { ttlMs: RING_TIMEOUT_MS }
       );
@@ -287,17 +466,30 @@ io.on('connection', (socket) => {
     const call = calls.get(data && data.id);
     if (!call || call.to !== name || call.state !== 'ringing') return;
     call.state = 'active';
+    call.answeredAt = Date.now();
     clearTimeout(call.timer);
     pushStopRinging(call);
     emitTo(call.from, 'call:accepted', { id: call.id, peer: call.to });
     emitTo(call.to, 'call:accepted', { id: call.id, peer: call.from });
+    // Whoever you talk to becomes a contact, so you can call back.
+    for (const [a, b] of [
+      [call.from, call.to],
+      [call.to, call.from],
+    ]) {
+      const set = contactsCache.get(key(a));
+      if (set && !set.has(b)) {
+        set.add(b);
+        users.addContact(a, b).catch((e) => console.warn(`[line] contact not saved: ${e.message}`));
+      }
+    }
+    broadcastPresence();
   });
 
   socket.on('call:decline', (data) => {
     const call = calls.get(data && data.id);
     if (!call || call.to !== name || call.state !== 'ringing') return;
     emitTo(call.from, 'call:declined', { id: call.id, peer: call.to });
-    finishCall(call);
+    finishCall(call, 'declined');
   });
 
   socket.on('call:cancel', (data) => {
@@ -306,10 +498,11 @@ io.on('connection', (socket) => {
     if (call.state === 'active') {
       // Cancel pressed at the very moment the other person answered: treat it as hanging up.
       emitTo(call.to, 'call:ended', { id: call.id, reason: 'hangup', peer: name });
+      finishCall(call, 'answered');
     } else {
       emitTo(call.to, 'call:cancelled', { id: call.id, peer: call.from });
+      finishCall(call, 'cancelled');
     }
-    finishCall(call);
   });
 
   socket.on('call:end', (data) => {
@@ -317,7 +510,7 @@ io.on('connection', (socket) => {
     if (!call || (call.from !== name && call.to !== name)) return;
     const other = call.from === name ? call.to : call.from;
     emitTo(other, 'call:ended', { id: call.id, reason: 'hangup', peer: name });
-    finishCall(call);
+    finishCall(call, call.state === 'active' ? 'answered' : 'cancelled');
   });
 
   socket.on('disconnect', () => {
@@ -335,12 +528,14 @@ io.on('connection', (socket) => {
       const other = call.from === name ? call.to : call.from;
       if (call.state === 'active') {
         emitTo(other, 'call:ended', { id: call.id, reason: 'disconnected', peer: name });
+        finishCall(call, 'answered');
       } else if (call.from === name) {
         emitTo(other, 'call:cancelled', { id: call.id, peer: name });
+        finishCall(call, 'cancelled');
       } else {
         emitTo(other, 'call:declined', { id: call.id, peer: name });
+        finishCall(call, 'declined');
       }
-      finishCall(call);
     }
     broadcastPresence();
   });
@@ -349,19 +544,28 @@ io.on('connection', (socket) => {
 if (require.main === module) {
   server.listen(PORT, () => {
     console.log(`[line] running on http://localhost:${PORT}`);
-    console.log(`[line] people: ${PEOPLE.join(', ')}`);
     if (!APP_PASSCODE) {
-      console.log('[line] APP_PASSCODE is not set: anyone with the link can use the app.');
+      console.log('[line] APP_PASSCODE is not set: anyone can create an account.');
     }
   });
-}
 
-// Load saved phone tokens, then tell people who can be rung. (Not when imported by tests.)
-if (require.main === module) {
-  push.load().then(() => {
-    console.log(`[line] push: ${push.enabled ? `on (${push.store.kind} tokens)` : 'off'}`);
+  // Choose where accounts live, then load saved phone tokens.
+  (async () => {
+    users = await chooseUserStore(push.firestore);
+    await push.load();
+    console.log(
+      `[line] accounts: ${users.kind}; push: ${push.enabled ? `on (${push.store.kind} tokens)` : 'off'}`
+    );
     broadcastPresence();
-  });
+  })().catch((err) => console.error('[line] startup failed:', err));
 }
 
-module.exports = { server, io, push };
+module.exports = {
+  server,
+  io,
+  push,
+  tokens,
+  get users() {
+    return users;
+  },
+};

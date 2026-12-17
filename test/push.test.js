@@ -6,14 +6,15 @@ process.env.LIVEKIT_API_KEY = 'testkey';
 process.env.LIVEKIT_API_SECRET = 'testsecret-testsecret-testsecret-1234';
 process.env.LIVEKIT_URL = 'wss://example.livekit.cloud';
 process.env.APP_PASSCODE = 'pw';
-process.env.CONTACTS = 'Alice,Bob,Cara';
 process.env.RING_TIMEOUT_MS = '900';
+process.env.SIGNUPS_PER_HOUR = '1000';
 delete process.env.FIREBASE_SERVICE_ACCOUNT;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { io: connectClient } = require('socket.io-client');
-const { server, io, push } = require('../server');
+const h = require('./helpers');
+const { push, waitFor, until, login, api } = h;
 const {
   initFromEnv,
   createMemoryStore,
@@ -22,8 +23,6 @@ const {
   parseServiceAccount,
 } = require('../push');
 
-let base;
-const open = [];
 const sent = []; // what the fake Firebase was asked to send
 let invalidNext = [];
 
@@ -31,66 +30,36 @@ const TOKEN_BOB = 'bob-token-aaaaaaaaaaaaaaaaaaaaaaaa';
 const TOKEN_BOB2 = 'bob-token-bbbbbbbbbbbbbbbbbbbbbbbb';
 
 test.before(async () => {
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  base = `http://127.0.0.1:${server.address().port}`;
+  await h.start();
+  await h.makeFriends(['Alice', 'Bob', 'Cara']);
 });
+test.after(() => h.stop());
 
-test.after(async () => {
-  open.forEach((s) => s.disconnect());
-  io.close();
-  await new Promise((resolve) => server.close(resolve));
-});
+const post = (path, body, as) => api('POST', path, body, as);
 
-function waitFor(socket, event, ms = 1500) {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`timed out waiting for "${event}"`)), ms);
-    socket.once(event, (data) => {
-      clearTimeout(t);
-      resolve(data);
-    });
-  });
-}
-
-async function until(fn, label, ms = 1500) {
-  const t0 = Date.now();
-  while (!fn()) {
-    if (Date.now() - t0 > ms) throw new Error('timed out waiting for: ' + label);
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
-async function login(identity) {
-  const socket = connectClient(base, { auth: { identity, passcode: 'pw' }, reconnection: false });
-  open.push(socket);
-  await waitFor(socket, 'connect');
-  return socket;
-}
-
-function post(path, body, passcode = 'pw') {
-  return fetch(base + path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-passcode': passcode },
-    body: JSON.stringify(body),
-  });
+// A raw connection (not yet waited on) for someone who has an account.
+function connectAs(name) {
+  const s = connectClient(h.url(), { auth: { token: h.tokenOf[name] }, reconnection: false });
+  h.open.push(s);
+  return s;
 }
 
 const pushesTo = (token) => sent.filter((s) => s.tokens.includes(token));
 
 test('push is off until Firebase is configured', async () => {
-  const health = await (await fetch(`${base}/api/health`)).json();
+  const health = await (await fetch(`${h.url()}/api/health`)).json();
   assert.equal(health.push, false);
   // Turn push on with a fake sender for the rest of the tests.
   push.sender = async (tokens, data, opts) => {
     sent.push({ tokens, data, opts });
     return { invalid: invalidNext.splice(0) };
   };
-  assert.equal((await (await fetch(`${base}/api/health`)).json()).push, true);
+  assert.equal((await (await fetch(`${h.url()}/api/health`)).json()).push, true);
 });
 
-test('registering a token checks passcode, name and token', async () => {
-  assert.equal((await post('/api/push/register', { identity: 'Bob', token: TOKEN_BOB }, 'bad')).status, 401);
-  assert.equal((await post('/api/push/register', { identity: 'Mallory', token: TOKEN_BOB })).status, 400);
-  assert.equal((await post('/api/push/register', { identity: 'Bob', token: 'short' })).status, 400);
+test('registering a token needs a sign-in and a plausible token', async () => {
+  assert.equal((await post('/api/push/register', { token: TOKEN_BOB })).status, 401);
+  assert.equal((await post('/api/push/register', { token: 'short' }, 'Bob')).status, 400);
   assert.equal(push.has('Bob'), false);
 
   const cara = await login('Cara');
@@ -105,7 +74,7 @@ test('registering a token checks passcode, name and token', async () => {
         }
       });
     });
-    const ok = await post('/api/push/register', { identity: 'bob', token: TOKEN_BOB });
+    const ok = await post('/api/push/register', { token: TOKEN_BOB }, 'Bob');
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { ok: true, push: true });
     assert.deepEqual((await seen).reachable, ['Bob']);
@@ -130,8 +99,7 @@ test('a phone that is not connected is rung by push, and answers after it wakes'
 
   // The phone wakes up and signs in: the pending call is sent to it.
   const bobIncoming = new Promise((resolve) => {
-    const s = connectClient(base, { auth: { identity: 'Bob', passcode: 'pw' }, reconnection: false });
-    open.push(s);
+    const s = connectAs('Bob');
     s.once('call:incoming', (d) => resolve({ s, d }));
   });
   const { s: bob, d } = await bobIncoming;
@@ -144,7 +112,7 @@ test('a phone that is not connected is rung by push, and answers after it wakes'
   await until(() => pushesTo(TOKEN_BOB).some((p) => p.data.type === 'cancel'), 'cancel push');
   assert.deepEqual(pushesTo(TOKEN_BOB).at(-1).data, { type: 'cancel', callId: id });
 
-  const res = await fetch(`${base}/api/token?callId=${id}&identity=Bob`, { headers: { 'x-passcode': 'pw' } });
+  const res = await api('GET', `/api/token?callId=${id}`, null, 'Bob');
   assert.equal(res.status, 200);
   alice.emit('call:end', { id });
   await waitFor(bob, 'call:ended');
@@ -203,8 +171,7 @@ test('a callee whose app drops its connection keeps ringing, and gets the call a
   assert.equal(declined, false, 'call must not be declined when the phone can be woken');
 
   const again = await new Promise((resolve) => {
-    const s = connectClient(base, { auth: { identity: 'Bob', passcode: 'pw' }, reconnection: false });
-    open.push(s);
+    const s = connectAs('Bob');
     s.once('call:incoming', (d) => resolve({ s, d }));
   });
   assert.deepEqual(again.d, { id, from: 'Alice' });
@@ -224,8 +191,7 @@ test('a stale connection replaced by the phone waking up does not end the ring',
   let declined = false;
   alice.on('call:declined', () => { declined = true; });
   const fresh = await new Promise((resolve) => {
-    const s = connectClient(base, { auth: { identity: 'Bob', passcode: 'pw' }, reconnection: false });
-    open.push(s);
+    const s = connectAs('Bob');
     s.once('call:incoming', (d) => resolve({ s, d }));
   });
   assert.equal(fresh.d.id, id);
@@ -250,7 +216,7 @@ test('without a registered phone, a disconnect still declines (old behaviour)', 
 
 test('two phones: one answers, the other is told to stop; dead tokens are dropped', async () => {
   sent.length = 0;
-  await post('/api/push/register', { identity: 'Bob', token: TOKEN_BOB2 });
+  await post('/api/push/register', { token: TOKEN_BOB2 }, 'Bob');
   const alice = await login('Alice');
   const ringing = waitFor(alice, 'call:ringing');
   invalidNext = [TOKEN_BOB2]; // Firebase says the second phone no longer exists
@@ -266,7 +232,7 @@ test('two phones: one answers, the other is told to stop; dead tokens are droppe
 });
 
 test('signing out removes the phone', async () => {
-  const res = await post('/api/push/unregister', { identity: 'Bob', token: TOKEN_BOB });
+  const res = await post('/api/push/unregister', { token: TOKEN_BOB }, 'Bob');
   assert.equal(res.status, 200);
   assert.equal(push.has('Bob'), false);
 });
@@ -399,16 +365,8 @@ test('push logs what happened to each send, without tokens', async () => {
   assert.ok(!text.includes('secret-token-value'), 'tokens must never be logged');
 });
 
-test('the push test endpoint checks the passcode and that a phone is registered', async () => {
-  const post = (body, pass) =>
-    fetch(`${base}/api/push/test`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(pass ? { 'x-passcode': pass } : {}) },
-      body: JSON.stringify(body),
-    });
-  assert.equal((await post({ identity: 'Daniel' }, 'wrong')).status, 401);
-  assert.equal((await post({ identity: 'Nobody' }, 'pw')).status, 400);
-  const unregistered = ['Alice', 'Bob', 'Cara'].find((n) => !push.has(n));
-  assert.ok(unregistered, 'at least one test person has no phone registered');
-  assert.equal((await post({ identity: unregistered }, 'pw')).status, 409);
+test('the push test endpoint needs a sign-in and a registered phone', async () => {
+  assert.equal((await post('/api/push/test', {})).status, 401);
+  assert.equal(push.has('Cara'), false);
+  assert.equal((await post('/api/push/test', {}, 'Cara')).status, 409);
 });

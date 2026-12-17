@@ -1,63 +1,26 @@
 // Run with: npm test
-// Starts the real server on a random port and checks ringing, accept, decline,
-// cancel, busy, timeout, disconnect and token rules.
+// Starts the real server on a random port and checks accounts, contacts, ringing, accept,
+// decline, cancel, busy, timeout, disconnect, history and token rules.
 process.env.LIVEKIT_API_KEY = 'testkey';
 process.env.LIVEKIT_API_SECRET = 'testsecret-testsecret-testsecret-1234';
 process.env.LIVEKIT_URL = 'wss://example.livekit.cloud';
 process.env.APP_PASSCODE = 'pw';
-process.env.CONTACTS = 'Alice,Bob,Cara';
 process.env.RING_TIMEOUT_MS = '500';
+process.env.SIGNUPS_PER_HOUR = '1000';
+delete process.env.FIREBASE_SERVICE_ACCOUNT;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { io: connectClient } = require('socket.io-client');
-const { server, io } = require('../server');
-
-let base;
-const open = [];
+const h = require('./helpers');
+const { waitFor, login, api } = h;
 
 test.before(async () => {
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  base = `http://127.0.0.1:${server.address().port}`;
+  await h.start();
+  await h.makeFriends(['Alice', 'Bob', 'Cara']);
 });
+test.after(() => h.stop());
 
-test.after(async () => {
-  open.forEach((s) => s.disconnect());
-  io.close();
-  await new Promise((resolve) => server.close(resolve));
-});
-
-function waitFor(socket, event, ms = 1500) {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`timed out waiting for "${event}"`)), ms);
-    socket.once(event, (data) => {
-      clearTimeout(t);
-      resolve(data);
-    });
-  });
-}
-
-async function login(identity, passcode = 'pw') {
-  const socket = connectClient(base, { auth: { identity, passcode }, reconnection: false });
-  open.push(socket);
-  await waitFor(socket, 'connect');
-  return socket;
-}
-
-async function rejected(identity, passcode) {
-  const socket = connectClient(base, { auth: { identity, passcode }, reconnection: false });
-  open.push(socket);
-  const err = await new Promise((resolve) => socket.once('connect_error', resolve));
-  socket.disconnect();
-  return err.message;
-}
-
-function token(callId, identity, passcode = 'pw') {
-  return fetch(
-    `${base}/api/token?callId=${callId}&identity=${identity}`,
-    { headers: { 'x-passcode': passcode } }
-  );
-}
+const token = (callId, as) => api('GET', `/api/token?callId=${callId}`, null, as);
 
 // Starts a call from `a` to `bName` and returns the call id once it is ringing.
 async function ring(a, b, bName) {
@@ -69,14 +32,70 @@ async function ring(a, b, bName) {
   return inc.id;
 }
 
-test('rejects a wrong passcode and unknown users', async () => {
-  assert.equal(await rejected('Alice', 'nope'), 'wrong passcode');
-  assert.equal(await rejected('Mallory', 'pw'), 'unknown user');
+test('sign-up checks the invite code, username and password', async () => {
+  const post = (body) => api('POST', '/api/signup', body);
+  assert.equal((await post({ username: 'Zed', password: h.PASSWORD, invite: 'nope' })).status, 401);
+  assert.equal((await post({ username: 'ab', password: h.PASSWORD, invite: 'pw' })).status, 400);
+  assert.equal((await post({ username: 'bad name', password: h.PASSWORD, invite: 'pw' })).status, 400);
+  assert.equal((await post({ username: 'Zed', password: 'short', invite: 'pw' })).status, 400);
+  assert.equal((await post({ username: 'alice', password: h.PASSWORD, invite: 'pw' })).status, 409);
+  const ok = await post({ username: 'Zed', password: h.PASSWORD, invite: 'pw' });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).username, 'Zed');
 });
 
-test('config lists people and requires a passcode', async () => {
-  const cfg = await (await fetch(`${base}/api/config`)).json();
-  assert.deepEqual(cfg, { passcodeRequired: true, people: ['Alice', 'Bob', 'Cara'] });
+test('login accepts the right password in any letter case of the name, and nothing else', async () => {
+  const good = await api('POST', '/api/login', { username: 'ALICE', password: h.PASSWORD });
+  assert.equal(good.status, 200);
+  const body = await good.json();
+  assert.equal(body.username, 'Alice'); // the name as it was created
+  assert.equal((await api('POST', '/api/login', { username: 'Alice', password: 'wrong-password' })).status, 401);
+  assert.equal((await api('POST', '/api/login', { username: 'Nobody', password: h.PASSWORD })).status, 401);
+});
+
+test('config says whether an invite code is needed', async () => {
+  assert.deepEqual(await (await api('GET', '/api/config')).json(), { inviteRequired: true });
+});
+
+test('the API and the socket reject missing, forged and expired tokens', async () => {
+  assert.equal((await api('GET', '/api/me')).status, 401);
+  assert.equal((await api('GET', '/api/me', null, 'Alice')).status, 200);
+  const fake = h.tokens.sign('Alice').slice(0, -3) + 'abc';
+  assert.equal(await h.rejected(fake), 'please sign in');
+  assert.equal(await h.rejected(undefined), 'please sign in');
+  assert.equal(await h.rejected(h.tokens.sign('Ghost')), 'please sign in'); // signed, but no such account
+  assert.equal(h.tokens.verify(h.tokens.sign('Alice', Date.now() - 40 * 24 * 3600 * 1000)), null);
+});
+
+test('contacts: search, add, remove', async () => {
+  await h.signup('Moses');
+  const found = await (await api('GET', '/api/users/search?q=mo', null, 'Alice')).json();
+  assert.deepEqual(found.users, [{ username: 'Moses', added: false }]);
+  assert.deepEqual((await (await api('GET', '/api/users/search?q=a', null, 'Alice')).json()).users, []);
+
+  const added = await (await api('POST', '/api/contacts', { username: 'moses' }, 'Alice')).json();
+  assert.ok(added.contacts.includes('Moses'));
+  assert.deepEqual((await (await api('GET', '/api/users/search?q=mos', null, 'Alice')).json()).users, [
+    { username: 'Moses', added: true },
+  ]);
+  assert.equal((await api('POST', '/api/contacts', { username: 'Alice' }, 'Alice')).status, 404);
+  assert.equal((await api('POST', '/api/contacts', { username: 'Nobody' }, 'Alice')).status, 404);
+
+  const removed = await (await api('DELETE', '/api/contacts/Moses', null, 'Alice')).json();
+  assert.ok(!removed.contacts.includes('Moses'));
+  const me = await (await api('GET', '/api/me', null, 'Alice')).json();
+  assert.ok(!me.contacts.includes('Moses') && me.contacts.includes('Bob'));
+});
+
+test('you can only call people you have added', async () => {
+  const a = await login('Alice');
+  const reply = waitFor(a, 'call:unavailable');
+  a.emit('call:invite', { to: 'Moses' }); // exists, but not a contact of Alice
+  assert.deepEqual(await reply, { to: 'Moses', reason: 'invalid' });
+  const ghost = waitFor(a, 'call:unavailable');
+  a.emit('call:invite', { to: 'Nobody' });
+  assert.equal((await ghost).reason, 'invalid');
+  a.disconnect();
 });
 
 test('presence shows who is online', async () => {
@@ -86,7 +105,7 @@ test('presence shows who is online', async () => {
   });
   const b = await login('Bob');
   const list = await seen;
-  assert.ok(list.includes('Alice') && list.includes('Bob'));
+  assert.ok(list.includes('Bob') && !list.includes('Alice'), 'only contacts are listed, not yourself');
 
   const gone = new Promise((resolve) => {
     a.on('presence', (p) => !p.online.includes('Bob') && resolve(p.online));
@@ -129,7 +148,7 @@ test('ring, accept, tokens, end', async () => {
   const jb = await rb.json();
   assert.equal(ja.room, jb.room);
   assert.equal((await token(id, 'Cara')).status, 403);
-  assert.equal((await token(id, 'Alice', 'wrong')).status, 401);
+  assert.equal((await token(id, null)).status, 401);
 
   // A third person calling Bob hears "busy".
   const busy = waitFor(c, 'call:unavailable');
@@ -210,4 +229,77 @@ test('a second tab replaces the first', async () => {
   await replaced;
   assert.ok(second.connected);
   second.disconnect();
+});
+
+test('history records answered, declined, missed and cancelled calls for both people', async () => {
+  await h.signup('Hist1');
+  await h.signup('Hist2');
+  await api('POST', '/api/contacts', { username: 'Hist2' }, 'Hist1');
+  const a = await login('Hist1');
+  const b = await login('Hist2');
+
+  // answered, for about a second
+  let id = await ring(a, b, 'Hist2');
+  const acc = waitFor(a, 'call:accepted');
+  b.emit('call:accept', { id });
+  await acc;
+  await new Promise((r) => setTimeout(r, 1100));
+  const ended = waitFor(b, 'call:ended');
+  a.emit('call:end', { id });
+  await ended;
+
+  // declined
+  id = await ring(a, b, 'Hist2');
+  const dec = waitFor(a, 'call:declined');
+  b.emit('call:decline', { id });
+  await dec;
+
+  // cancelled by the caller
+  id = await ring(a, b, 'Hist2');
+  const can = waitFor(b, 'call:cancelled');
+  a.emit('call:cancel', { id });
+  await can;
+
+  // missed: nobody answers
+  const missed = waitFor(b, 'call:missed', 2000);
+  await ring(a, b, 'Hist2');
+  await missed;
+
+  await new Promise((r) => setTimeout(r, 100));
+  const mine = (await (await api('GET', '/api/history', null, 'Hist1')).json()).calls;
+  const theirs = (await (await api('GET', '/api/history', null, 'Hist2')).json()).calls;
+  assert.deepEqual(mine.map((c) => c.outcome).sort(), ['answered', 'cancelled', 'declined', 'missed']);
+  assert.ok(mine.every((c) => c.direction === 'out' && c.peer === 'Hist2'));
+  assert.ok(theirs.every((c) => c.direction === 'in' && c.peer === 'Hist1'));
+  assert.equal(theirs.length, 4);
+  assert.ok(mine.find((c) => c.outcome === 'answered').duration >= 1);
+  assert.ok(mine[0].at >= mine[3].at, 'newest first');
+  [a, b].forEach((s) => s.disconnect());
+});
+
+test('someone who answers your call becomes a contact, so they can call back', async () => {
+  await h.signup('Newbie');
+  await h.signup('Oldie');
+  await api('POST', '/api/contacts', { username: 'Newbie' }, 'Oldie'); // only Oldie added Newbie
+  const oldie = await login('Oldie');
+  const newbie = await login('Newbie');
+  const id = await ring(oldie, newbie, 'Newbie');
+  const acc = waitFor(newbie, 'call:accepted');
+  newbie.emit('call:accept', { id });
+  await acc;
+  const me = await (await api('GET', '/api/me', null, 'Newbie')).json();
+  assert.ok(me.contacts.includes('Oldie'));
+  oldie.emit('call:end', { id });
+  [oldie, newbie].forEach((s) => s.disconnect());
+});
+
+test('presence only lists your own contacts', async () => {
+  await h.signup('Loner');
+  const loner = await login('Loner');
+  const next = waitFor(loner, 'presence');
+  const bob = await login('Bob'); // makes the server send everyone a fresh presence list
+  const seen = await next;
+  assert.deepEqual(seen.online, []);
+  assert.deepEqual(seen.reachable, []);
+  [loner, bob].forEach((s) => s.disconnect());
 });

@@ -162,3 +162,38 @@ h2 { margin: 0; font-size: 1.4rem; }
 .round.end { background: var(--danger); color: #fff; }
 .round.accept { background: var(--accent); color: #06210f; }
 .round:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- accounts, tabs, search, history ---- */
+.primary {
+  width: 100%;
+  margin-top: 18px;
+  padding: 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #04210f;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.primary:disabled { opacity: 0.5; cursor: default; }
+#auth-toggle { margin-top: 22px; }
+.tabs { display: flex; gap: 8px; margin: 14px 0 16px; }
+.tab {
+  flex: 1;
+  padding: 10px;
+  border: 1px solid var(--surface-2);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tab.active { background: var(--accent); border-color: var(--accent); color: #04210f; }
+.hint { color: var(--muted); font-size: 0.85rem; margin: 10px 0 0; }
+.row .sub-line { display: block; color: var(--muted); font-size: 0.85rem; }
+.row .sub-line.bad { color: var(--danger); }
+.row .when { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
+.row .add-tag { margin-left: auto; color: var(--accent); font-weight: 600; }
+.row .added-tag { margin-left: auto; color: #2ecc71; font-weight: 600; }

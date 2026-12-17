@@ -201,7 +201,9 @@ function initFromEnv(env = process.env, log = console) {
       env.PUSH_STORE === 'memory'
         ? memory
         : createResilientStore(createFirestoreStore(getFirestore(app), FieldValue), memory, log);
-    return createPush({ sender: createFcmSender(getMessaging(app)), store, log });
+    const out = createPush({ sender: createFcmSender(getMessaging(app)), store, log });
+    out.firestore = { db: getFirestore(app), FieldValue }; // reused by the accounts store
+    return out;
   } catch (err) {
     log.warn(`[line] FIREBASE_SERVICE_ACCOUNT could not be used (${err.message}). Push is off.`);
     return createPush({ log });

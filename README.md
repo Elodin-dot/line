@@ -1,4 +1,4 @@
-# Line (V1)
+# Line (V3: accounts)
 
 A browser app-to-app voice call demo. Pick who you are, tap a contact, and their screen rings with Accept and Decline. Audio goes over the internet using WebRTC through LiveKit.
 
@@ -18,7 +18,7 @@ A browser app-to-app voice call demo. Pick who you are, tap a contact, and their
 ## Run it on your machine
 
 1. Create a LiveKit Cloud project. In **Settings -> Keys**, create a key. Note the **API key**, **API secret** and the **WebSocket URL** (starts with `wss://`).
-2. Copy `.env.example` to `.env` and fill in the values. Change `CONTACTS` to the names you want.
+2. Copy `.env.example` to `.env` and fill in the values.
 3. Install and start:
 
    ```
@@ -36,8 +36,8 @@ Allow the microphone when the browser asks.
 | Name | Purpose |
 |---|---|
 | `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_URL` | From LiveKit Cloud |
-| `APP_PASSCODE` | Optional. If set, people must type it to sign in. Set this before putting the app online. |
-| `CONTACTS` | Who can use the app, separated by commas |
+| `APP_PASSCODE` | The invite code needed to create an account. Set this before putting the app online. |
+| `AUTH_SECRET` | Optional. Signs sign-in tokens. Empty means one is derived from `LIVEKIT_API_SECRET`. |
 | `PORT` | Defaults to 5000 |
 
 ## How it works
@@ -87,7 +87,20 @@ a "cancel" message stops the ringing.
 ## Known limits
 
 - **Ringing only works while the page is open** in a browser tab. Ringing a closed app needs the native Android version (V2).
-- Contacts come from `CONTACTS`, not real accounts. The passcode only keeps strangers out of a shared demo.
+- Accounts are username and password only. There is no password reset and no phone or email check yet.
 - No call history yet.
 - No speaker or Bluetooth switching (browsers cannot do this reliably).
 - Phones may stop ringing or drop the connection when the screen locks or the browser goes to the background.
+
+## Accounts, contacts and history (V3)
+
+- People create an account with a username (3 to 24 letters, numbers, `-` or `_`) and a password (8 or more characters).
+  If `APP_PASSCODE` is set it is the invite code asked for at sign-up.
+- Passwords are stored as salted scrypt hashes. Sign-in tokens are signed and last 30 days.
+- You can only call people you have added (search by username). Whoever answers your call is added automatically,
+  so they can call back.
+- Each person sees only the online status of their own contacts.
+- Recent calls (answered, missed, declined, cancelled, with duration) are kept per person.
+- Accounts are stored in Firestore when `FIREBASE_SERVICE_ACCOUNT` is set and the database exists. Otherwise they
+  live in memory and are lost on every restart. `/api/health` shows `"accounts": "firestore"` or `"memory"`.
+- Sign-up and sign-in attempts are rate limited per address.

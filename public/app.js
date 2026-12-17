@@ -1,4 +1,4 @@
-/* Line V1: ringing + accept/decline (Socket.IO) and audio (LiveKit) */
+/* Line: accounts, contacts, ringing + accept/decline (Socket.IO) and audio (LiveKit) */
 (function () {
   'use strict';
 
@@ -11,11 +11,15 @@
   };
 
   const state = {
-    people: [],
     me: null,
-    passcode: '',
+    token: '',
+    contacts: [],
+    mode: 'login', // login | signup
+    inviteRequired: false,
     socket: null,
     online: new Set(),
+    reachable: new Set(),
+    tab: 'contacts', // contacts | add | history
     // Call state. phase: idle | ringing-out | ringing-in | connecting | connected
     phase: 'idle',
     callId: null,
@@ -130,40 +134,106 @@
     }
   }
 
-  /* ---------- Login ---------- */
+  /* ---------- Talking to the server (signed in) ---------- */
+  async function api(method, path, body) {
+    const res = await fetch(path, {
+      method,
+      headers: Object.assign(
+        { 'content-type': 'application/json' },
+        state.token ? { authorization: 'Bearer ' + state.token } : {}
+      ),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && state.token) logout('Please sign in again.');
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  const SESSION_KEY = 'line.session';
+  function saveSession(username, token) {
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify({ username, token })); } catch (e) { /* private mode */ }
+  }
+  function loadSession() {
+    try {
+      const v = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+      return v && typeof v.token === 'string' && typeof v.username === 'string' ? v : null;
+    } catch (e) { return null; }
+  }
+  function clearSession() {
+    try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+  }
+
+  /* ---------- Sign in / create account ---------- */
+  function setMode(mode) {
+    state.mode = mode;
+    const signup = mode === 'signup';
+    $('auth-title').textContent = signup ? 'Create your account' : 'Sign in';
+    $('auth-submit').textContent = signup ? 'Create account' : 'Sign in';
+    $('auth-toggle').textContent = signup ? 'I already have an account' : 'New here? Create an account';
+    $('invite-wrap').hidden = !(signup && state.inviteRequired);
+    $('password').autocomplete = signup ? 'new-password' : 'current-password';
+    $('login-error').textContent = '';
+  }
+
   async function initLogin() {
     try {
       const res = await fetch('/api/config');
       const cfg = await res.json();
-      state.people = cfg.people || [];
-      $('passcode-wrap').hidden = !cfg.passcodeRequired;
+      state.inviteRequired = !!cfg.inviteRequired;
     } catch (e) {
       $('login-error').textContent = 'Cannot reach the server.';
+    }
+    setMode('login');
+
+    // Signed in before on this browser? Go straight in.
+    const saved = loadSession();
+    if (saved) startSession(saved.username, saved.token);
+  }
+
+  $('auth-toggle').addEventListener('click', () => setMode(state.mode === 'signup' ? 'login' : 'signup'));
+
+  $('auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const username = $('username').value.trim();
+    const password = $('password').value;
+    if (!username || !password) {
+      $('login-error').textContent = 'Enter your username and password.';
       return;
     }
-
-    const list = $('identity-list');
-    list.textContent = '';
-    state.people.forEach((name) => {
-      const row = makeRow(name, '', true);
-      row.addEventListener('click', () => {
-        const code = $('passcode').value;
-        if (!$('passcode-wrap').hidden && !code) {
-          $('login-error').textContent = 'Enter the passcode first.';
-          $('passcode').focus();
-          return;
-        }
-        audioContext(); // this click lets the browser play ringtones later
-        $('login-error').textContent = '';
-        state.me = name;
-        state.passcode = code;
-        if (connectSocket()) {
-          renderContacts();
-          show('contacts');
-        }
+    audioContext(); // this click lets the browser play ringtones later
+    $('auth-submit').disabled = true;
+    $('login-error').textContent = '';
+    try {
+      const { ok, data } = await api('POST', state.mode === 'signup' ? '/api/signup' : '/api/login', {
+        username,
+        password,
+        invite: $('invite').value.trim(),
       });
-      list.append(row);
-    });
+      if (!ok) {
+        $('login-error').textContent = data.error || 'Could not sign in.';
+        return;
+      }
+      $('password').value = '';
+      saveSession(data.username, data.token);
+      startSession(data.username, data.token);
+    } catch (err) {
+      $('login-error').textContent = 'Cannot reach the server.';
+    } finally {
+      $('auth-submit').disabled = false;
+    }
+  });
+
+  function startSession(username, token) {
+    state.me = username;
+    state.token = token;
+    state.contacts = [];
+    state.tab = 'contacts';
+    if (connectSocket()) {
+      selectTab('contacts');
+      renderContacts();
+      show('contacts');
+      loadContacts();
+    }
   }
 
   function logout(message) {
@@ -173,28 +243,153 @@
       state.socket = null;
       s.disconnect();
     }
+    clearSession();
     state.me = null;
+    state.token = '';
+    state.contacts = [];
     state.online = new Set();
+    state.reachable = new Set();
     $('login-error').textContent = message || '';
     show('login');
   }
 
   $('switch-btn').addEventListener('click', () => logout(''));
 
-  /* ---------- Contacts ---------- */
+  /* ---------- Contacts, search and history ---------- */
+  async function loadContacts() {
+    const { ok, data } = await api('GET', '/api/me');
+    if (ok) {
+      state.contacts = data.contacts || [];
+      renderContacts();
+    }
+  }
+
   function renderContacts() {
     $('me-name').textContent = state.me;
     $('contacts-error').textContent = '';
     const list = $('contact-list');
     list.textContent = '';
-    state.people
-      .filter((n) => n !== state.me)
-      .forEach((name) => {
-        const isOnline = state.online.has(name);
-        const row = makeRow(name, isOnline ? 'Call' : 'Offline', isOnline);
-        row.addEventListener('click', () => invite(name));
-        list.append(row);
-      });
+    $('contacts-empty').hidden = state.contacts.length > 0;
+    state.contacts.forEach((name) => {
+      const isOnline = state.online.has(name);
+      const callable = isOnline || state.reachable.has(name);
+      const row = makeRow(name, callable ? 'Call' : 'Offline', callable);
+      row.addEventListener('click', () => invite(name));
+      const remove = () => {
+        if (window.confirm('Remove ' + name + ' from your contacts?')) removeContact(name);
+      };
+      row.addEventListener('contextmenu', (e) => { e.preventDefault(); remove(); });
+      let hold = null;
+      row.addEventListener('touchstart', () => { hold = setTimeout(remove, 700); }, { passive: true });
+      ['touchend', 'touchmove', 'touchcancel'].forEach((ev) =>
+        row.addEventListener(ev, () => clearTimeout(hold), { passive: true }));
+      list.append(row);
+    });
+  }
+
+  async function removeContact(name) {
+    const { ok, data } = await api('DELETE', '/api/contacts/' + encodeURIComponent(name));
+    if (ok) { state.contacts = data.contacts || []; renderContacts(); }
+  }
+
+  function selectTab(tab) {
+    state.tab = tab;
+    ['contacts', 'add', 'history'].forEach((t) => {
+      $('tab-' + t).classList.toggle('active', t === tab);
+      $('pane-' + t).hidden = t !== tab;
+    });
+    if (tab === 'history') loadHistory();
+    if (tab === 'add') $('search').focus();
+  }
+  ['contacts', 'add', 'history'].forEach((t) => $('tab-' + t).addEventListener('click', () => selectTab(t)));
+
+  let searchTimer = null;
+  let searchSeq = 0;
+  $('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = $('search').value.trim();
+    const mine = ++searchSeq;
+    if (q.length < 2) {
+      $('search-results').textContent = '';
+      $('search-hint').hidden = false;
+      $('search-hint').textContent = 'Type at least 2 letters of their username.';
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      const { ok, data } = await api('GET', '/api/users/search?q=' + encodeURIComponent(q));
+      if (mine !== searchSeq || !ok) return;
+      renderSearch(data.users || []);
+    }, 300);
+  });
+
+  function renderSearch(users) {
+    const list = $('search-results');
+    list.textContent = '';
+    $('search-hint').hidden = users.length > 0;
+    $('search-hint').textContent = 'No one found with that name.';
+    users.forEach((u) => {
+      const row = makeRow(u.username, '', true);
+      const tag = document.createElement('span');
+      tag.className = u.added ? 'added-tag' : 'add-tag';
+      tag.textContent = u.added ? 'Added' : 'Add';
+      row.append(tag);
+      if (!u.added) {
+        row.addEventListener('click', async () => {
+          const { ok, data } = await api('POST', '/api/contacts', { username: u.username });
+          if (ok) {
+            state.contacts = data.contacts || [];
+            tag.className = 'added-tag';
+            tag.textContent = 'Added';
+            renderContacts();
+          } else {
+            showNotice(data.error || 'Could not add that person.');
+          }
+        });
+      }
+      list.append(row);
+    });
+  }
+
+  function whenText(at) {
+    const d = new Date(at);
+    const hhmm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return hhmm;
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + hhmm;
+  }
+
+  function historyLabel(h) {
+    if (h.outcome === 'answered') {
+      return { text: (h.direction === 'in' ? 'Incoming' : 'Outgoing') + ' · ' + formatTime(h.duration), bad: false };
+    }
+    if (h.outcome === 'declined') return { text: 'Declined', bad: false };
+    if (h.direction === 'in') return { text: 'Missed', bad: true };
+    return { text: h.outcome === 'cancelled' ? 'Cancelled' : 'No answer', bad: false };
+  }
+
+  async function loadHistory() {
+    const { ok, data } = await api('GET', '/api/history');
+    if (!ok) return;
+    const list = $('history-list');
+    list.textContent = '';
+    const calls = data.calls || [];
+    $('history-empty').hidden = calls.length > 0;
+    calls.forEach((h) => {
+      const row = makeRow(h.peer, '', true);
+      const label = row.children[1];
+      const sub = document.createElement('span');
+      const info = historyLabel(h);
+      sub.className = 'sub-line' + (info.bad ? ' bad' : '');
+      sub.textContent = info.text;
+      const wrap = document.createElement('span');
+      wrap.append(label.cloneNode(true), sub);
+      label.replaceWith(wrap);
+      const when = document.createElement('span');
+      when.className = 'when';
+      when.textContent = whenText(h.at);
+      row.append(when);
+      row.addEventListener('click', () => invite(h.peer));
+      list.append(row);
+    });
   }
 
   /* ---------- Connection to the server ---------- */
@@ -203,24 +398,24 @@
       $('login-error').textContent = 'Could not load the connection library. Refresh the page.';
       return false;
     }
-    const socket = window.io({ auth: { identity: state.me, passcode: state.passcode } });
+    const socket = window.io({ auth: { token: state.token } });
     state.socket = socket;
     setConnected(false);
 
-    socket.on('connect', () => setConnected(true));
+    socket.on('connect', () => { setConnected(true); loadContacts(); });
 
     socket.on('disconnect', () => {
       if (state.socket !== socket) return;
       setConnected(false, 'Connection lost. Reconnecting…');
       state.online = new Set();
+      state.reachable = new Set();
       if (state.phase !== 'idle') leaveCall({ notify: false, message: 'Connection lost.' });
       else renderContacts();
     });
 
     socket.on('connect_error', (err) => {
       if (state.socket !== socket) return;
-      if (err.message === 'wrong passcode') logout('Wrong passcode.');
-      else if (err.message === 'unknown user') logout('That name is not allowed.');
+      if (err.message === 'please sign in') logout('Please sign in again.');
       else setConnected(false, 'Cannot reach the server. Retrying…');
     });
 
@@ -231,6 +426,7 @@
 
     socket.on('presence', (data) => {
       state.online = new Set(data.online || []);
+      state.reachable = new Set(data.reachable || []);
       if (screens.contacts.classList.contains('active')) renderContacts();
     });
 
@@ -247,7 +443,7 @@
         offline: `${who} is offline.`,
         busy: `${who} is on another call.`,
         'you-busy': 'You are already in a call.',
-        invalid: 'That call could not be placed.',
+        invalid: 'That person is not in your contacts.',
       };
       leaveCall({ notify: false, message: reasons[data.reason] || 'Call could not be placed.' });
     });
@@ -271,6 +467,7 @@
       state.phase = 'connecting';
       setupCallScreen(state.peer, 'Connecting…', false);
       joinRoom();
+      loadContacts(); // whoever you talk to is added, so refresh the list
     });
 
     socket.on('call:declined', (data) => {
@@ -402,13 +599,8 @@
   }
 
   async function fetchToken() {
-    const url =
-      `/api/token?callId=${encodeURIComponent(state.callId)}` +
-      `&identity=${encodeURIComponent(state.me)}`;
-    const headers = state.passcode ? { 'x-passcode': state.passcode } : {};
-    const res = await fetch(url, { headers });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not start the call');
+    const { ok, data } = await api('GET', `/api/token?callId=${encodeURIComponent(state.callId)}`);
+    if (!ok) throw new Error(data.error || 'Could not start the call');
     return data;
   }
 
@@ -532,6 +724,7 @@
 
     renderContacts();
     show('contacts');
+    if (state.tab === 'history') loadHistory();
     showNotice(message || '');
 
     if (room) {
