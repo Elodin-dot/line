@@ -6,6 +6,7 @@ process.env.LIVEKIT_API_SECRET = 'testsecret-testsecret-testsecret-1234';
 process.env.LIVEKIT_URL = 'wss://example.livekit.cloud';
 process.env.APP_PASSCODE = 'pw';
 process.env.RING_TIMEOUT_MS = '500';
+process.env.RECONNECT_GRACE_MS = '400';
 process.env.SIGNUPS_PER_HOUR = '1000';
 delete process.env.FIREBASE_SERVICE_ACCOUNT;
 
@@ -70,13 +71,13 @@ test('the API and the socket reject missing, forged and expired tokens', async (
 test('contacts: search, add, remove', async () => {
   await h.signup('Moses');
   const found = await (await api('GET', '/api/users/search?q=mo', null, 'Alice')).json();
-  assert.deepEqual(found.users, [{ username: 'Moses', added: false }]);
+  assert.deepEqual(found.users, [{ username: 'Moses', added: false, blocked: false }]);
   assert.deepEqual((await (await api('GET', '/api/users/search?q=a', null, 'Alice')).json()).users, []);
 
   const added = await (await api('POST', '/api/contacts', { username: 'moses' }, 'Alice')).json();
   assert.ok(added.contacts.includes('Moses'));
   assert.deepEqual((await (await api('GET', '/api/users/search?q=mos', null, 'Alice')).json()).users, [
-    { username: 'Moses', added: true },
+    { username: 'Moses', added: true, blocked: false },
   ]);
   assert.equal((await api('POST', '/api/contacts', { username: 'Alice' }, 'Alice')).status, 404);
   assert.equal((await api('POST', '/api/contacts', { username: 'Nobody' }, 'Alice')).status, 404);
@@ -123,6 +124,96 @@ test('you can call back someone who rang you, even if you never added them', asy
   assert.equal((await nope).reason, 'invalid');
   dana.disconnect();
   eli.disconnect();
+});
+
+test('blocking: removes the contact, stops calls both ways, hides presence, and can be undone', async () => {
+  await h.makeFriends(['Gus', 'Hana']);
+  const gus = await login('Gus');
+  let gusSees = [];
+  gus.on('presence', (p) => (gusSees = p.online));
+  const hana = await login('Hana'); // connecting makes the server announce her to Gus
+  await h.until(() => gusSees.includes('Hana'), 'Gus sees Hana online');
+
+  assert.equal((await api('POST', '/api/blocks', { username: 'Nobody' }, 'Hana')).status, 404);
+  assert.equal((await api('POST', '/api/blocks', { username: 'Hana' }, 'Hana')).status, 404, 'cannot block yourself');
+
+  const res = await api('POST', '/api/blocks', { username: 'Gus' }, 'Hana');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.blocked, ['Gus']);
+  assert.ok(!body.contacts.includes('Gus'), 'blocking removes the contact');
+  const me = await (await api('GET', '/api/me', null, 'Hana')).json();
+  assert.deepEqual(me.blocked, ['Gus']);
+  const search = await (await api('GET', '/api/users/search?q=gus', null, 'Hana')).json();
+  assert.equal(search.users[0].blocked, true);
+
+  // Gus no longer sees Hana online.
+  await h.until(() => !gusSees.includes('Hana'), 'Gus no longer sees Hana');
+
+  // Gus cannot ring Hana, and is not told why.
+  let incoming = false;
+  hana.on('call:incoming', () => (incoming = true));
+  const refused = waitFor(gus, 'call:unavailable');
+  gus.emit('call:invite', { to: 'Hana' });
+  assert.equal((await refused).reason, 'offline');
+  // Hana cannot ring Gus while he is blocked.
+  const mine = waitFor(hana, 'call:unavailable');
+  hana.emit('call:invite', { to: 'Gus' });
+  assert.equal((await mine).reason, 'blocked');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(incoming, false, 'the blocked caller never rang Hana');
+
+  // Unblocking, and adding him again, puts things back.
+  const un = await (await api('DELETE', '/api/blocks/Gus', null, 'Hana')).json();
+  assert.deepEqual(un.blocked, []);
+  await api('POST', '/api/contacts', { username: 'Gus' }, 'Hana');
+  await h.until(() => gusSees.includes('Hana'), 'Gus sees Hana again');
+  const back = await ring(gus, hana, 'Hana');
+  gus.emit('call:cancel', { id: back });
+  gus.disconnect();
+  hana.disconnect();
+});
+
+test('a dropped connection in a call has time to come back; one that does not ends the call', async () => {
+  await h.makeFriends(['Ivan', 'Jade']);
+  const ivan = await login('Ivan');
+  let jade = await login('Jade');
+  const id = await ring(ivan, jade, 'Jade');
+  jade.emit('call:accept', { id });
+  await waitFor(ivan, 'call:accepted');
+
+  // Jade's connection drops and returns inside the grace period: the call carries on.
+  let ended = null;
+  ivan.on('call:ended', (e) => (ended = e));
+  jade.disconnect();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(ended, null, 'the call is not ended at once');
+  jade = await login('Jade');
+  const resumed = waitFor(jade, 'call:resumed');
+  jade.emit('call:sync', { id });
+  assert.deepEqual(await resumed, { id, peer: 'Ivan' });
+  await new Promise((r) => setTimeout(r, 600)); // longer than the grace period
+  assert.equal(ended, null, 'coming back cancelled the countdown');
+  assert.equal((await token(id, 'Jade')).status, 200, 'the call is still live');
+
+  // Asking about a call that is over says so.
+  const gone = waitFor(jade, 'call:ended');
+  jade.emit('call:sync', { id: 'not-a-call' });
+  assert.equal((await gone).reason, 'gone');
+
+  // Now Jade drops and stays away: Ivan is told after the grace period.
+  jade.disconnect();
+  const e = await waitFor(ivan, 'call:ended', 2000);
+  assert.equal(e.reason, 'disconnected');
+  ivan.disconnect();
+});
+
+test('the app can time its connection with net:ping', async () => {
+  const a = await login('Alice');
+  const t0 = Date.now();
+  await new Promise((resolve) => a.emit('net:ping', resolve));
+  assert.ok(Date.now() - t0 < 1000);
+  a.disconnect();
 });
 
 test('you can only call people you have added', async () => {

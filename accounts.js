@@ -74,12 +74,12 @@ function createLimiter({ max, windowMs }) {
 }
 
 /* ---------------- stores ---------------- */
-// A user record is { username, salt, hash, contacts: [usernames], createdAt }.
+// A user record is { username, salt, hash, contacts: [usernames], blocked: [usernames], createdAt }.
 // A history entry is { id, peer, direction: 'in' | 'out', outcome, at, duration }.
 function createMemoryUserStore() {
   const users = new Map();
   const history = new Map();
-  const copy = (u) => ({ ...u, contacts: [...u.contacts] });
+  const copy = (u) => ({ ...u, contacts: [...u.contacts], blocked: [...u.blocked] });
   return {
     kind: 'memory',
     async get(name) {
@@ -88,7 +88,11 @@ function createMemoryUserStore() {
     },
     async create(rec) {
       if (users.has(key(rec.username))) return false;
-      users.set(key(rec.username), { ...rec, contacts: new Set(rec.contacts || []) });
+      users.set(key(rec.username), {
+        ...rec,
+        contacts: new Set(rec.contacts || []),
+        blocked: new Set(rec.blocked || []),
+      });
       return true;
     },
     async search(prefix, limit = 10) {
@@ -107,6 +111,15 @@ function createMemoryUserStore() {
       const u = users.get(key(name));
       if (!u) return;
       for (const c of [...u.contacts]) if (key(c) === key(contact)) u.contacts.delete(c);
+    },
+    async block(name, other) {
+      const u = users.get(key(name));
+      if (u) u.blocked.add(other);
+    },
+    async unblock(name, other) {
+      const u = users.get(key(name));
+      if (!u) return;
+      for (const b of [...u.blocked]) if (key(b) === key(other)) u.blocked.delete(b);
     },
     async addHistory(name, entry) {
       const list = history.get(key(name)) || [];
@@ -131,7 +144,11 @@ function createFirestoreUserStore(db, FieldValue) {
       const snap = await doc(name).get();
       if (!snap.exists) return null;
       const d = snap.data();
-      return { ...d, contacts: Array.isArray(d.contacts) ? d.contacts : [] };
+      return {
+        ...d,
+        contacts: Array.isArray(d.contacts) ? d.contacts : [],
+        blocked: Array.isArray(d.blocked) ? d.blocked : [],
+      };
     },
     async create(rec) {
       try {
@@ -139,6 +156,7 @@ function createFirestoreUserStore(db, FieldValue) {
           ...rec,
           usernameLower: key(rec.username),
           contacts: rec.contacts || [],
+          blocked: rec.blocked || [],
         });
         return true;
       } catch (err) {
@@ -160,6 +178,12 @@ function createFirestoreUserStore(db, FieldValue) {
     },
     async removeContact(name, contact) {
       await doc(name).set({ contacts: FieldValue.arrayRemove(contact) }, { merge: true });
+    },
+    async block(name, other) {
+      await doc(name).set({ blocked: FieldValue.arrayUnion(other) }, { merge: true });
+    },
+    async unblock(name, other) {
+      await doc(name).set({ blocked: FieldValue.arrayRemove(other) }, { merge: true });
     },
     async addHistory(name, entry) {
       await doc(name).collection('history').doc(entry.id).set(entry);

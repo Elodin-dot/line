@@ -14,12 +14,19 @@
     me: null,
     token: '',
     contacts: [],
+    blocked: [],
     mode: 'login', // login | signup
     inviteRequired: false,
     socket: null,
     online: new Set(),
     reachable: new Set(),
-    tab: 'contacts', // contacts | add | history
+    tab: 'contacts', // contacts | add | history | blocked
+    // Signal bar inputs
+    rtt: null,
+    pingFailed: false,
+    quality: null,
+    pingTimer: null,
+    dropTimer: null,
     // Call state. phase: idle | ringing-out | ringing-in | connecting | connected
     phase: 'idle',
     callId: null,
@@ -244,6 +251,14 @@
       s.disconnect();
     }
     clearSession();
+    stopPing();
+    clearTimeout(state.dropTimer);
+    state.rtt = null;
+    state.pingFailed = false;
+    state.quality = null;
+    state.blocked = [];
+    renderBlocked();
+    renderSignal();
     state.me = null;
     state.token = '';
     state.contacts = [];
@@ -255,12 +270,135 @@
 
   $('switch-btn').addEventListener('click', () => logout(''));
 
+  /* ---------- Signal strength ---------- */
+  const SIGNAL_LABELS = ['No connection', 'Weak', 'Fair', 'Good', 'Excellent'];
+  const QUALITY_LEVEL = { excellent: 4, good: 3, poor: 2, lost: 0 };
+
+  function signalNow() {
+    const connected = !!(state.socket && state.socket.connected);
+    const inCall = state.phase === 'connecting' || state.phase === 'connected';
+    if (inCall && state.quality && state.quality in QUALITY_LEVEL) {
+      return { level: QUALITY_LEVEL[state.quality], ms: state.rtt };
+    }
+    if (!connected) return { level: 0, ms: null };
+    if (state.pingFailed) return { level: 1, ms: state.rtt };
+    if (state.rtt === null) return { level: 2, ms: null };
+    const r = state.rtt;
+    return { level: r < 150 ? 4 : r < 300 ? 3 : r < 600 ? 2 : 1, ms: r };
+  }
+
+  function renderSignal() {
+    const { level, ms } = signalNow();
+    const text = SIGNAL_LABELS[level] + (ms !== null && level > 0 ? ' · ' + Math.round(ms) + ' ms' : '');
+    document.querySelectorAll('[data-signal]').forEach((el) => {
+      el.className = el.className.replace(/\blevel-\d\b/g, '').trim() + ' level-' + level;
+      el.setAttribute('aria-label', 'Signal strength: ' + SIGNAL_LABELS[level]);
+    });
+    document.querySelectorAll('[data-signal-text]').forEach((el) => { el.textContent = text; });
+  }
+
+  function pingNow() {
+    const socket = state.socket;
+    if (!socket || !socket.connected) return;
+    const t0 = performance.now();
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done || state.socket !== socket) return;
+      done = true;
+      state.pingFailed = true;
+      renderSignal();
+    }, 3000);
+    socket.emit('net:ping', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (state.socket !== socket) return;
+      state.rtt = performance.now() - t0;
+      state.pingFailed = false;
+      renderSignal();
+    });
+  }
+
+  function startPing() {
+    stopPing();
+    state.rtt = null;
+    state.pingFailed = false;
+    pingNow();
+    state.pingTimer = setInterval(pingNow, 4000);
+  }
+
+  function stopPing() {
+    clearInterval(state.pingTimer);
+    state.pingTimer = null;
+  }
+
+  /* ---------- Contact menu (remove or block) ---------- */
+  function openMenu(name, canRemove) {
+    $('menu-title').textContent = name;
+    $('menu-remove').hidden = !canRemove;
+    $('menu').hidden = false;
+    $('menu-cancel').focus();
+    const close = () => { $('menu').hidden = true; };
+    $('menu-cancel').onclick = close;
+    $('menu').onclick = (e) => { if (e.target === $('menu')) close(); };
+    $('menu-remove').onclick = () => { close(); removeContact(name); };
+    $('menu-block').onclick = () => { close(); blockUser(name); };
+  }
+
+  function onHold(el, fn) {
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); fn(); });
+    let hold = null;
+    el.addEventListener('touchstart', () => { hold = setTimeout(fn, 700); }, { passive: true });
+    ['touchend', 'touchmove', 'touchcancel'].forEach((ev) =>
+      el.addEventListener(ev, () => clearTimeout(hold), { passive: true }));
+  }
+
+  async function blockUser(name) {
+    const { ok, data } = await api('POST', '/api/blocks', { username: name });
+    if (ok) {
+      state.blocked = data.blocked || [];
+      state.contacts = data.contacts || [];
+      renderContacts();
+      renderBlocked();
+      showNotice(name + ' is blocked.');
+    } else {
+      showNotice(data.error || 'Could not block that person.');
+    }
+  }
+
+  async function unblockUser(name) {
+    const { ok, data } = await api('DELETE', '/api/blocks/' + encodeURIComponent(name));
+    if (ok) {
+      state.blocked = data.blocked || [];
+      state.contacts = data.contacts || [];
+      renderContacts();
+      renderBlocked();
+      showNotice(name + ' is unblocked. Add them again to call them.');
+    }
+  }
+
+  function renderBlocked() {
+    // Nobody left to unblock: leave the tab first, then hide it.
+    if (state.blocked.length === 0 && state.tab === 'blocked') selectTab('contacts');
+    $('tab-blocked').hidden = state.blocked.length === 0;
+    const list = $('blocked-list');
+    list.textContent = '';
+    $('blocked-empty').hidden = state.blocked.length > 0;
+    state.blocked.forEach((name) => {
+      const row = makeRow(name, 'Unblock', false);
+      row.addEventListener('click', () => unblockUser(name));
+      list.append(row);
+    });
+  }
+
   /* ---------- Contacts, search and history ---------- */
   async function loadContacts() {
     const { ok, data } = await api('GET', '/api/me');
     if (ok) {
       state.contacts = data.contacts || [];
+      state.blocked = data.blocked || [];
       renderContacts();
+      renderBlocked();
     }
   }
 
@@ -275,14 +413,7 @@
       const callable = isOnline || state.reachable.has(name);
       const row = makeRow(name, callable ? 'Call' : 'Offline', callable);
       row.addEventListener('click', () => invite(name));
-      const remove = () => {
-        if (window.confirm('Remove ' + name + ' from your contacts?')) removeContact(name);
-      };
-      row.addEventListener('contextmenu', (e) => { e.preventDefault(); remove(); });
-      let hold = null;
-      row.addEventListener('touchstart', () => { hold = setTimeout(remove, 700); }, { passive: true });
-      ['touchend', 'touchmove', 'touchcancel'].forEach((ev) =>
-        row.addEventListener(ev, () => clearTimeout(hold), { passive: true }));
+      onHold(row, () => openMenu(name, true));
       list.append(row);
     });
   }
@@ -294,14 +425,14 @@
 
   function selectTab(tab) {
     state.tab = tab;
-    ['contacts', 'add', 'history'].forEach((t) => {
+    ['contacts', 'add', 'history', 'blocked'].forEach((t) => {
       $('tab-' + t).classList.toggle('active', t === tab);
       $('pane-' + t).hidden = t !== tab;
     });
     if (tab === 'history') loadHistory();
     if (tab === 'add') $('search').focus();
   }
-  ['contacts', 'add', 'history'].forEach((t) => $('tab-' + t).addEventListener('click', () => selectTab(t)));
+  ['contacts', 'add', 'history', 'blocked'].forEach((t) => $('tab-' + t).addEventListener('click', () => selectTab(t)));
 
   let searchTimer = null;
   let searchSeq = 0;
@@ -330,10 +461,12 @@
     users.forEach((u) => {
       const row = makeRow(u.username, '', true);
       const tag = document.createElement('span');
-      tag.className = u.added ? 'added-tag' : 'add-tag';
-      tag.textContent = u.added ? 'Added' : 'Add';
+      tag.className = u.blocked ? 'add-tag' : u.added ? 'added-tag' : 'add-tag';
+      tag.textContent = u.blocked ? 'Blocked · tap to unblock' : u.added ? 'Added' : 'Add';
       row.append(tag);
-      if (!u.added) {
+      if (u.blocked) {
+        row.addEventListener('click', async () => { await unblockUser(u.username); renderSearch(users.map((x) => (x.username === u.username ? { ...x, blocked: false } : x))); });
+      } else if (!u.added) {
         row.addEventListener('click', async () => {
           const { ok, data } = await api('POST', '/api/contacts', { username: u.username });
           if (ok) {
@@ -388,6 +521,7 @@
       when.textContent = whenText(h.at);
       row.append(when);
       row.addEventListener('click', () => invite(h.peer));
+      onHold(row, () => openMenu(h.peer, false));
       list.append(row);
     });
   }
@@ -402,14 +536,36 @@
     state.socket = socket;
     setConnected(false);
 
-    socket.on('connect', () => { setConnected(true); loadContacts(); });
+    socket.on('connect', () => {
+      setConnected(true);
+      loadContacts();
+      startPing();
+      // Back after a drop in the middle of a call: the audio carried on without us, so ask the
+      // server whether the call is still on.
+      clearTimeout(state.dropTimer);
+      if ((state.phase === 'connecting' || state.phase === 'connected') && state.callId) {
+        socket.emit('call:sync', { id: state.callId });
+        setStatus(state.phase === 'connected' ? 'Connected' : 'Connecting…');
+      }
+    });
 
     socket.on('disconnect', () => {
       if (state.socket !== socket) return;
+      stopPing();
       setConnected(false, 'Connection lost. Reconnecting…');
       state.online = new Set();
       state.reachable = new Set();
-      if (state.phase !== 'idle') leaveCall({ notify: false, message: 'Connection lost.' });
+      renderSignal();
+      if (state.phase === 'connecting' || state.phase === 'connected') {
+        // The audio goes through LiveKit, so keep the call while the connection comes back.
+        setStatus('Reconnecting…');
+        clearTimeout(state.dropTimer);
+        state.dropTimer = setTimeout(() => {
+          if (!(state.socket && state.socket.connected) && (state.phase === 'connecting' || state.phase === 'connected')) {
+            leaveCall({ notify: false, message: 'Connection lost.' });
+          }
+        }, 30000);
+      } else if (state.phase !== 'idle') leaveCall({ notify: false, message: 'Connection lost.' });
       else renderContacts();
     });
 
@@ -444,6 +600,7 @@
         busy: `${who} is on another call.`,
         'you-busy': 'You are already in a call.',
         invalid: 'That person is not in your contacts.',
+        blocked: `You blocked ${who}. Unblock them to call.`,
       };
       leaveCall({ notify: false, message: reasons[data.reason] || 'Call could not be placed.' });
     });
@@ -626,6 +783,11 @@
       room.on(lk.RoomEvent.ParticipantDisconnected, () => {
         if (state.room === room) leaveCall({ notify: true, message: 'Call ended.' });
       });
+      room.on(lk.RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+        if (state.room !== room || !participant || !participant.isLocal) return;
+        state.quality = String(quality);
+        renderSignal();
+      });
       room.on(lk.RoomEvent.Disconnected, () => {
         // While still connecting, the catch block below reports the real error.
         if (state.room === room && state.phase === 'connected') {
@@ -708,6 +870,9 @@
     state.callId = null;
     state.peer = null;
     state.room = null;
+    state.quality = null;
+    clearTimeout(state.dropTimer);
+    renderSignal();
 
     stopTone();
     stopTimer();

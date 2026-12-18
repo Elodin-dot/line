@@ -109,3 +109,9 @@ a "cancel" message stops the ringing.
 
 - **Call back anyone who rang you.** If someone rings you and you miss it, you can call them back from Recent even if you never added them. People who have never rung you still have to be added first.
 - **Missed-call notifications.** When a call is not answered (it times out, or the caller gives up), the callee's phone gets a quiet "Missed call" notification. Declined and answered calls do not. Needs the Android app and push to be on.
+
+## V3.2
+
+- **Block people.** Hold a contact (or a name in Recent) and choose Block. They leave your contacts, can no longer ring you (they only hear "unavailable"), you cannot ring them, and neither of you sees the other online. A Blocked list lets you unblock. After unblocking, add them again to call them.
+- **Calls survive short drops.** If someone's connection to the server drops in the middle of a call, the call is kept for 25 seconds (`RECONNECT_GRACE_MS`) instead of ending. The audio goes through LiveKit, not this connection.
+- **Signal bar.** The page shows 0 to 4 bars with a label and the round-trip time to the server, and in a call it uses LiveKit's rating of the audio connection.

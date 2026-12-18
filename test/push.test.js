@@ -7,6 +7,7 @@ process.env.LIVEKIT_API_SECRET = 'testsecret-testsecret-testsecret-1234';
 process.env.LIVEKIT_URL = 'wss://example.livekit.cloud';
 process.env.APP_PASSCODE = 'pw';
 process.env.RING_TIMEOUT_MS = '900';
+process.env.RECONNECT_GRACE_MS = '300';
 process.env.SIGNUPS_PER_HOUR = '1000';
 delete process.env.FIREBASE_SERVICE_ACCOUNT;
 

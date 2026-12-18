@@ -28,6 +28,8 @@ const {
 
 // Long enough for a phone to be woken by a push message and open the app.
 const RING_TIMEOUT_MS = Number(process.env.RING_TIMEOUT_MS) || 45000;
+// How long a call waits for someone whose connection dropped to come back before it ends.
+const RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS) || 25000;
 
 const missing = ['LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVEKIT_URL'].filter(
   (k) => !process.env[k]
@@ -84,6 +86,8 @@ const online = new Map(); // key(name) -> { name, sid }
 const calls = new Map(); // callId -> { id, from, to, state: 'ringing' | 'active', timer, ... }
 const userCall = new Map(); // key(name) -> callId
 const contactsCache = new Map(); // key(name) -> Set of contact usernames
+const blockedCache = new Map(); // key(name) -> Set of usernames this person blocked
+const graceTimers = new Map(); // key(name) -> timer for a dropped connection in an active call
 
 async function contactsOf(name) {
   const k = key(name);
@@ -94,6 +98,15 @@ async function contactsOf(name) {
   return contactsCache.get(k);
 }
 
+async function blockedOf(name) {
+  const k = key(name);
+  if (!blockedCache.has(k)) {
+    const u = await users.get(name);
+    blockedCache.set(k, new Set(u ? u.blocked || [] : []));
+  }
+  return blockedCache.get(k);
+}
+
 function emitTo(name, event, payload) {
   const entry = online.get(key(name));
   if (entry) io.to(entry.sid).emit(event, payload);
@@ -101,7 +114,11 @@ function emitTo(name, event, payload) {
 
 // Each person only sees the presence of their own contacts.
 function presenceFor(name) {
-  const list = [...(contactsCache.get(key(name)) || [])];
+  const iBlocked = blockedCache.get(key(name)) || new Set();
+  // Nobody sees the presence of someone they blocked, or of someone who blocked them.
+  const list = [...(contactsCache.get(key(name)) || [])].filter(
+    (c) => !iBlocked.has(c) && !(blockedCache.get(key(c)) || new Set()).has(name)
+  );
   return {
     online: list.filter((c) => online.has(key(c))),
     // People who can be rung by a push message (also true while they are connected).
@@ -154,6 +171,10 @@ function pushMissed(call) {
 // missed: the callee never got to answer (nobody picked up, or the caller gave up first).
 function finishCall(call, outcome, { missed = false } = {}) {
   clearTimeout(call.timer);
+  for (const person of [call.from, call.to]) {
+    clearTimeout(graceTimers.get(key(person)));
+    graceTimers.delete(key(person));
+  }
   pushStopRinging(call);
   if (missed) pushMissed(call);
   if (calls.get(call.id) === call) recordHistory(call, outcome);
@@ -265,7 +286,12 @@ app.get(
     const user = await users.get(req.user);
     if (!user) return res.status(401).json({ error: 'Please sign in again' });
     contactsCache.set(key(user.username), new Set(user.contacts));
-    res.json({ username: user.username, contacts: [...user.contacts].sort(byName) });
+    blockedCache.set(key(user.username), new Set(user.blocked || []));
+    res.json({
+      username: user.username,
+      contacts: [...user.contacts].sort(byName),
+      blocked: [...(user.blocked || [])].sort(byName),
+    });
   })
 );
 
@@ -279,8 +305,15 @@ app.get(
     const q = String(req.query.q || '').trim();
     if (q.length < 2 || !/^[A-Za-z0-9_-]+$/.test(q)) return res.json({ users: [] });
     const mine = await contactsOf(req.user);
+    const blocked = await blockedOf(req.user);
     const found = (await users.search(q, 12)).filter((n) => key(n) !== key(req.user));
-    res.json({ users: found.map((username) => ({ username, added: mine.has(username) })) });
+    res.json({
+      users: found.map((username) => ({
+        username,
+        added: mine.has(username),
+        blocked: blocked.has(username),
+      })),
+    });
   })
 );
 
@@ -316,6 +349,59 @@ app.delete(
     }
     broadcastPresence();
     res.json({ contacts: [...mine].sort(byName) });
+  })
+);
+
+// GET /api/blocks  ->  { blocked }
+// POST /api/blocks { username }   DELETE /api/blocks/:username  ->  { blocked, contacts }
+// Blocking removes the person from your contacts. They can no longer ring you (they just hear
+// "unavailable"), you cannot ring them, and neither of you sees the other online.
+app.get(
+  '/api/blocks',
+  requireUser,
+  wrap(async (req, res) => {
+    res.json({ blocked: [...(await blockedOf(req.user))].sort(byName) });
+  })
+);
+
+app.post(
+  '/api/blocks',
+  requireUser,
+  wrap(async (req, res) => {
+    const wanted = String((req.body && req.body.username) || '');
+    const person = NAME_RE.test(wanted) ? await users.get(wanted) : null;
+    if (!person || key(person.username) === key(req.user)) {
+      return res.status(404).json({ error: 'No such person' });
+    }
+    const blocked = await blockedOf(req.user);
+    if (!blocked.has(person.username)) {
+      await users.block(req.user, person.username);
+      blocked.add(person.username);
+    }
+    const mine = await contactsOf(req.user);
+    const existing = [...mine].find((c) => key(c) === key(person.username));
+    if (existing) {
+      await users.removeContact(req.user, existing);
+      mine.delete(existing);
+    }
+    broadcastPresence();
+    res.json({ blocked: [...blocked].sort(byName), contacts: [...mine].sort(byName) });
+  })
+);
+
+app.delete(
+  '/api/blocks/:username',
+  requireUser,
+  wrap(async (req, res) => {
+    const blocked = await blockedOf(req.user);
+    const existing = [...blocked].find((b) => key(b) === key(req.params.username));
+    if (existing) {
+      await users.unblock(req.user, existing);
+      blocked.delete(existing);
+    }
+    broadcastPresence();
+    const mine = await contactsOf(req.user);
+    res.json({ blocked: [...blocked].sort(byName), contacts: [...mine].sort(byName) });
   })
 );
 
@@ -398,6 +484,7 @@ io.use(async (socket, next) => {
     if (!user) return next(new Error('please sign in'));
     socket.data.name = user.username;
     contactsCache.set(key(user.username), new Set(user.contacts));
+    blockedCache.set(key(user.username), new Set(user.blocked || []));
     next();
   } catch (err) {
     console.error('[line] socket sign-in failed:', err);
@@ -421,7 +508,27 @@ io.on('connection', (socket) => {
     }
   }
   online.set(k, { name, sid: socket.id });
+  // Back after a drop in the middle of a call: stop the countdown that would have ended it.
+  if (graceTimers.has(k)) {
+    clearTimeout(graceTimers.get(k));
+    graceTimers.delete(k);
+  }
   broadcastPresence();
+
+  // The app measures its connection by timing this round trip.
+  socket.on('net:ping', (ack) => {
+    if (typeof ack === 'function') ack();
+  });
+
+  // After a drop the app asks whether its call is still on.
+  socket.on('call:sync', (data) => {
+    const call = calls.get(data && data.id);
+    if (call && call.state === 'active' && (call.from === name || call.to === name)) {
+      socket.emit('call:resumed', { id: call.id, peer: call.from === name ? call.to : call.from });
+    } else {
+      socket.emit('call:ended', { id: String((data && data.id) || ''), reason: 'gone', peer: '' });
+    }
+  });
 
   // A phone woken by a push message connects after the call started: ring it now.
   const pending = calls.get(userCall.get(k));
@@ -440,6 +547,13 @@ io.on('connection', (socket) => {
     const mine = contactsCache.get(k) || new Set();
     if (!callee || key(callee.username) === k) {
       return socket.emit('call:unavailable', { to: wanted, reason: 'invalid' });
+    }
+    // Blocking works both ways. A blocked caller is told nothing except "unavailable".
+    if ((callee.blocked || []).some((b) => key(b) === k)) {
+      return socket.emit('call:unavailable', { to: wanted, reason: 'offline' });
+    }
+    if ((blockedCache.get(k) || new Set()).has(callee.username)) {
+      return socket.emit('call:unavailable', { to: callee.username, reason: 'blocked' });
     }
     // You can ring your contacts, and call back anyone who has rung you (even if missed).
     if (!mine.has(callee.username) && !(await hasCalledMe(name, callee.username))) {
@@ -555,8 +669,18 @@ io.on('connection', (socket) => {
     if (call && !stillRingingByPush) {
       const other = call.from === name ? call.to : call.from;
       if (call.state === 'active') {
-        emitTo(other, 'call:ended', { id: call.id, reason: 'disconnected', peer: name });
-        finishCall(call, 'answered');
+        // A dropped connection often comes straight back (mobile data, Wi-Fi to data), and the
+        // audio goes through LiveKit, not here, so give it time before ending the call.
+        clearTimeout(graceTimers.get(k));
+        graceTimers.set(
+          k,
+          setTimeout(() => {
+            graceTimers.delete(k);
+            if (calls.get(call.id) !== call || call.state !== 'active') return;
+            emitTo(other, 'call:ended', { id: call.id, reason: 'disconnected', peer: name });
+            finishCall(call, 'answered');
+          }, RECONNECT_GRACE_MS)
+        );
       } else if (call.from === name) {
         emitTo(other, 'call:cancelled', { id: call.id, peer: name });
         finishCall(call, 'cancelled', { missed: call.state === 'ringing' });

@@ -43,15 +43,20 @@
         <button id="switch-btn" class="link">Sign out</button>
       </header>
       <p id="conn-status" class="notice" hidden>Connecting…</p>
+      <div class="signal" data-signal aria-label="Signal strength">
+        <span class="bars"><i></i><i></i><i></i><i></i></span>
+        <span class="signal-text" data-signal-text>No connection</span>
+      </div>
       <div class="tabs">
         <button id="tab-contacts" class="tab active" type="button">Contacts</button>
         <button id="tab-add" class="tab" type="button">Add</button>
         <button id="tab-history" class="tab" type="button">Recent</button>
+        <button id="tab-blocked" class="tab" type="button" hidden>Blocked</button>
       </div>
       <div id="pane-contacts">
         <div id="contact-list" class="list"></div>
         <p id="contacts-empty" class="sub" hidden>No contacts yet. Open the Add tab and search for a friend's username.</p>
-        <p class="hint">Right-click or hold a name to remove it.</p>
+        <p class="hint">Right-click or hold a name to remove or block it.</p>
       </div>
       <div id="pane-add" hidden>
         <label class="field">
@@ -64,6 +69,11 @@
       <div id="pane-history" hidden>
         <div id="history-list" class="list"></div>
         <p id="history-empty" class="sub" hidden>No calls yet.</p>
+        <p class="hint">Click a name to call back. Right-click or hold to block.</p>
+      </div>
+      <div id="pane-blocked" hidden>
+        <div id="blocked-list" class="list"></div>
+        <p id="blocked-empty" class="sub" hidden>You have not blocked anyone.</p>
       </div>
       <p id="contacts-notice" class="notice" role="status"></p>
       <p id="contacts-error" class="error" role="alert"></p>
@@ -94,6 +104,10 @@
         <div id="avatar" class="avatar"><span id="avatar-letter"></span></div>
         <h2 id="peer-name"></h2>
         <p id="call-status" class="status">Calling…</p>
+        <div class="signal center" data-signal aria-label="Signal strength">
+          <span class="bars"><i></i><i></i><i></i><i></i></span>
+          <span class="signal-text" data-signal-text>No connection</span>
+        </div>
         <p id="call-timer" class="timer" hidden>00:00</p>
         <p id="call-error" class="error" role="alert"></p>
       </div>
@@ -111,6 +125,16 @@
     </section>
 
   </main>
+
+  <!-- A small menu for a contact or a caller -->
+  <div id="menu" class="menu" hidden>
+    <div class="menu-card" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+      <p id="menu-title" class="menu-title"></p>
+      <button id="menu-remove" class="menu-btn" type="button">Remove from contacts</button>
+      <button id="menu-block" class="menu-btn danger" type="button">Block</button>
+      <button id="menu-cancel" class="menu-btn" type="button">Cancel</button>
+    </div>
+  </div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/vendor/livekit-client.js"></script>

@@ -197,3 +197,25 @@ h2 { margin: 0; font-size: 1.4rem; }
 .row .when { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
 .row .add-tag { margin-left: auto; color: var(--accent); font-weight: 600; }
 .row .added-tag { margin-left: auto; color: #2ecc71; font-weight: 600; }
+
+/* Signal strength bar */
+.signal { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: var(--muted); font-size: 0.85rem; }
+.signal.center { justify-content: center; margin: 4px 0 12px; }
+.signal .bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 20px; }
+.signal .bars i { display: block; width: 5px; border-radius: 2px; background: var(--surface-2); }
+.signal .bars i:nth-child(1) { height: 8px; }
+.signal .bars i:nth-child(2) { height: 12px; }
+.signal .bars i:nth-child(3) { height: 16px; }
+.signal .bars i:nth-child(4) { height: 20px; }
+.signal.level-1 .bars i:nth-child(-n+1) { background: var(--danger); }
+.signal.level-2 .bars i:nth-child(-n+2) { background: #f0b429; }
+.signal.level-3 .bars i:nth-child(-n+3) { background: var(--accent); }
+.signal.level-4 .bars i:nth-child(-n+4) { background: var(--accent); }
+
+/* Contact menu */
+.menu { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+.menu-card { width: 100%; max-width: 480px; background: var(--surface); border-radius: var(--radius) var(--radius) 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); display: grid; gap: 10px; }
+.menu-title { margin: 0 0 4px; font-weight: 600; text-align: center; }
+.menu-btn { background: var(--surface-2); color: var(--text); border: 1px solid transparent; border-radius: 12px; padding: 14px; font: inherit; cursor: pointer; }
+.menu-btn.danger { color: var(--danger); }
+.menu-btn:focus-visible { outline: 2px solid var(--accent); }

@@ -58,6 +58,14 @@ async function storeBehaviour(store) {
   await store.removeContact('Dan', 'Eve');
   assert.deepEqual((await store.get('Dan')).contacts, []);
 
+  assert.deepEqual((await store.get('Dan')).blocked, [], 'nobody is blocked to start with');
+  await store.block('Dan', 'Eve');
+  await store.block('Dan', 'Eve');
+  assert.deepEqual((await store.get('Dan')).blocked, ['Eve']);
+  assert.deepEqual((await store.get('Eve')).blocked, [], 'blocking is one way');
+  await store.unblock('Dan', 'eve'.replace('e', 'E'));
+  assert.deepEqual((await store.get('Dan')).blocked, []);
+
   await store.addHistory('Dan', { id: 'a', peer: 'Eve', direction: 'out', outcome: 'answered', at: 100, duration: 5 });
   await store.addHistory('Dan', { id: 'b', peer: 'Eve', direction: 'in', outcome: 'missed', at: 200, duration: 0 });
   assert.deepEqual((await store.history('Dan')).map((c) => c.id), ['b', 'a'], 'newest first');
