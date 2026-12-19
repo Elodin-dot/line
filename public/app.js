@@ -768,7 +768,13 @@
       const { token, url } = await fetchToken();
       if (state.callId !== callId) return; // call ended while we were waiting
 
-      const room = new lk.Room({ adaptiveStream: true, dynacast: true });
+      // Echo cancellation, noise suppression and automatic gain stop a caller hearing their own voice
+      // come back. They are on by default; they are spelled out here so they stay on.
+      const room = new lk.Room({
+        adaptiveStream: true,
+        dynacast: true,
+        audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
       state.room = room;
 
       room.on(lk.RoomEvent.TrackSubscribed, (track) => {

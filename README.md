@@ -1,4 +1,4 @@
-# Line (V4: new look, change password)
+# Line (V4.1: friend testing)
 
 A browser app-to-app voice call demo. Pick who you are, tap a contact, and their screen rings with Accept and Decline. Audio goes over the internet using WebRTC through LiveKit.
 
@@ -125,3 +125,18 @@ a "cancel" message stops the ringing.
   the sign-up rule (8 to 128 characters). A wrong current password answers `403`, not `401`, so an app
   does not mistake it for "please sign in again". Tries are rate-limited like sign-in. Phones that are
   already signed in stay signed in.
+
+## V4.1: sharing the app with friends
+
+- `/install` is a page you can send to friends. It has the download button for the Android app and the
+  setup steps (allow the install, create an account, allow notifications, battery settings on Oppo and
+  similar phones). The web page has a "Get the Android app" link to it.
+- The button comes from the **`APK_URL`** setting on Render: after each app build, open the build page on
+  expo.dev, copy the link of the Install button, and paste it into `APK_URL`. Only a plain `https://` link is
+  accepted. Expo says internal build links work for anyone who has the link, unless you turn that off in the
+  project settings.
+- Sign-up is closed to people without the invite code (`APP_PASSCODE`). Give the code only to people you
+  want to test with, and change it on Render when you want to close sign-ups again.
+- The free LiveKit plan includes 5,000 participant-minutes a month (one person connected for one minute is
+  one minute, so a 10-minute call between two people uses 20). When that runs out, calls stop working until
+  the next month.

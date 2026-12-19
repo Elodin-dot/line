@@ -6,6 +6,7 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { AccessToken } = require('livekit-server-sdk');
 const { initFromEnv } = require('./push');
+const { installPage } = require('./install');
 const {
   NAME_RE,
   key,
@@ -215,6 +216,12 @@ const wrap = (fn) => async (req, res) => {
 
 app.get('/api/config', (req, res) => {
   res.json({ inviteRequired: Boolean(APP_PASSCODE) });
+});
+
+// The page friends open to install the Android app. APK_URL is read on every request, so changing it
+// on the server takes effect without a restart of the code.
+app.get('/install', (req, res) => {
+  res.type('html').send(installPage(process.env.APK_URL));
 });
 
 app.get('/api/health', (req, res) => {

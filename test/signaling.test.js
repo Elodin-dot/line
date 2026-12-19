@@ -72,6 +72,25 @@ test('changing the password checks the current one and then switches to the new 
   assert.equal((await api('GET', '/api/me', null, 'Dina')).status, 200);
 });
 
+test('the install page shows the download link only when it is a plain https link', async () => {
+  const get = async () => (await fetch(`${h.url()}/install`)).text();
+  delete process.env.APK_URL;
+  assert.match(await get(), /download link is not ready/);
+
+  process.env.APK_URL = 'https://expo.dev/accounts/someone/projects/line-app/builds/abc-123';
+  const page = await get();
+  assert.match(page, /href="https:\/\/expo\.dev\/accounts\/someone\/projects\/line-app\/builds\/abc-123"/);
+  assert.match(page, /Download Line for Android/);
+
+  for (const bad of ['javascript:alert(1)', 'http://insecure.example.com/a.apk', 'https://x.example.com/"><script>alert(1)</script>']) {
+    process.env.APK_URL = bad;
+    const html = await get();
+    assert.match(html, /download link is not ready/, bad);
+    assert.doesNotMatch(html, /<script>alert/, bad);
+  }
+  delete process.env.APK_URL;
+});
+
 test('config says whether an invite code is needed', async () => {
   assert.deepEqual(await (await api('GET', '/api/config')).json(), { inviteRequired: true });
 });
