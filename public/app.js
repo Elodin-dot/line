@@ -289,7 +289,7 @@
 
   function renderSignal() {
     const { level, ms } = signalNow();
-    const text = SIGNAL_LABELS[level] + (ms !== null && level > 0 ? ' · ' + Math.round(ms) + ' ms' : '');
+    const text = SIGNAL_LABELS[level] + (ms !== null && level > 0 ? '  ' + Math.round(ms) + ' ms' : '');
     document.querySelectorAll('[data-signal]').forEach((el) => {
       el.className = el.className.replace(/\blevel-\d\b/g, '').trim() + ' level-' + level;
       el.setAttribute('aria-label', 'Signal strength: ' + SIGNAL_LABELS[level]);

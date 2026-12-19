@@ -112,6 +112,13 @@ function createMemoryUserStore() {
       if (!u) return;
       for (const c of [...u.contacts]) if (key(c) === key(contact)) u.contacts.delete(c);
     },
+    async setPassword(name, cred) {
+      const u = users.get(key(name));
+      if (u) {
+        u.salt = cred.salt;
+        u.hash = cred.hash;
+      }
+    },
     async block(name, other) {
       const u = users.get(key(name));
       if (u) u.blocked.add(other);
@@ -178,6 +185,9 @@ function createFirestoreUserStore(db, FieldValue) {
     },
     async removeContact(name, contact) {
       await doc(name).set({ contacts: FieldValue.arrayRemove(contact) }, { merge: true });
+    },
+    async setPassword(name, cred) {
+      await doc(name).set({ salt: cred.salt, hash: cred.hash }, { merge: true });
     },
     async block(name, other) {
       await doc(name).set({ blocked: FieldValue.arrayUnion(other) }, { merge: true });

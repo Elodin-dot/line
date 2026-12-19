@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f1115" />
+  <meta name="theme-color" content="#0B1F1B" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="preload" href="fonts/Marcellus_400Regular.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="fonts/HankenGrotesk_400Regular.ttf" as="font" type="font/ttf" crossorigin />
   <title>Line</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -13,6 +16,7 @@
     <!-- Screen 1: sign in or create an account -->
     <section id="screen-login" class="screen active">
       <h1 class="brand">Line</h1>
+      <span class="rule" aria-hidden="true"></span>
       <p id="auth-title" class="sub">Sign in</p>
       <form id="auth-form" novalidate>
         <label class="field">
@@ -88,11 +92,9 @@
       </div>
       <div class="call-actions">
         <button id="decline-btn" class="round end">
-          <span class="icon" aria-hidden="true">✕</span>
           <span class="label">Decline</span>
         </button>
         <button id="accept-btn" class="round accept">
-          <span class="icon" aria-hidden="true">✓</span>
           <span class="label">Accept</span>
         </button>
       </div>
@@ -113,11 +115,9 @@
       </div>
       <div class="call-actions">
         <button id="mute-btn" class="round" aria-pressed="false" hidden>
-          <span class="icon" aria-hidden="true">🎙️</span>
           <span class="label">Mute</span>
         </button>
         <button id="end-btn" class="round end">
-          <span class="icon" aria-hidden="true">✕</span>
           <span class="label">End</span>
         </button>
       </div>

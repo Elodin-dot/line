@@ -1,4 +1,4 @@
-# Line (V3: accounts)
+# Line (V4: new look, change password)
 
 A browser app-to-app voice call demo. Pick who you are, tap a contact, and their screen rings with Accept and Decline. Audio goes over the internet using WebRTC through LiveKit.
 
@@ -115,3 +115,13 @@ a "cancel" message stops the ringing.
 - **Block people.** Hold a contact (or a name in Recent) and choose Block. They leave your contacts, can no longer ring you (they only hear "unavailable"), you cannot ring them, and neither of you sees the other online. A Blocked list lets you unblock. After unblocking, add them again to call them.
 - **Calls survive short drops.** If someone's connection to the server drops in the middle of a call, the call is kept for 25 seconds (`RECONNECT_GRACE_MS`) instead of ending. The audio goes through LiveKit, not this connection.
 - **Signal bar.** The page shows 0 to 4 bars with a label and the round-trip time to the server, and in a call it uses LiveKit's rating of the audio connection.
+
+## V4
+
+- **New look** on the web page, in the same night-green and brass style as the Android app. The
+  fonts (Marcellus and Hanken Grotesk, both under the SIL Open Font License) are in `public/fonts`,
+  with their licence texts.
+- **Change password:** `POST /api/password { current, next }`, signed in. The new password follows
+  the sign-up rule (8 to 128 characters). A wrong current password answers `403`, not `401`, so an app
+  does not mistake it for "please sign in again". Tries are rate-limited like sign-in. Phones that are
+  already signed in stay signed in.

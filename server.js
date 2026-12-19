@@ -278,6 +278,35 @@ app.post(
   })
 );
 
+// POST /api/password { current, next }  ->  { ok: true }
+// A wrong current password answers 403 (not 401), because 401 means "sign in again" to the apps.
+app.post(
+  '/api/password',
+  requireUser,
+  wrap(async (req, res) => {
+    const { current, next } = req.body || {};
+    if (!loginLimiter.take(`pw|${key(req.user)}`)) {
+      return res.status(429).json({ error: 'Too many tries. Wait a few minutes.' });
+    }
+    if (typeof current !== 'string' || typeof next !== 'string') {
+      return res.status(400).json({ error: 'Enter your current and new password' });
+    }
+    if (next.length < 8 || next.length > 128) {
+      return res.status(400).json({ error: 'Password must be 8 to 128 characters' });
+    }
+    const user = await users.get(req.user);
+    if (!user) return res.status(401).json({ error: 'Please sign in again' });
+    if (!(await verifyPassword(current, user))) {
+      return res.status(403).json({ error: 'Your current password is not right' });
+    }
+    if (current === next) {
+      return res.status(400).json({ error: 'Choose a password different from the current one' });
+    }
+    await users.setPassword(user.username, await hashPassword(next));
+    res.json({ ok: true });
+  })
+);
+
 // GET /api/me  ->  { username, contacts }
 app.get(
   '/api/me',

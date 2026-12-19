@@ -54,6 +54,24 @@ test('login accepts the right password in any letter case of the name, and nothi
   assert.equal((await api('POST', '/api/login', { username: 'Nobody', password: h.PASSWORD })).status, 401);
 });
 
+test('changing the password checks the current one and then switches to the new one', async () => {
+  await h.signup('Dina');
+  const change = (body) => api('POST', '/api/password', body, 'Dina');
+
+  assert.equal((await api('POST', '/api/password', { current: h.PASSWORD, next: 'brand-new-pass' })).status, 401);
+  // A wrong current password is 403, never 401, so the app does not sign the person out.
+  assert.equal((await change({ current: 'wrong-password', next: 'brand-new-pass' })).status, 403);
+  assert.equal((await change({ current: h.PASSWORD, next: 'short' })).status, 400);
+  assert.equal((await change({ current: h.PASSWORD, next: h.PASSWORD })).status, 400);
+  assert.equal((await change({ next: 'brand-new-pass' })).status, 400);
+
+  assert.equal((await change({ current: h.PASSWORD, next: 'brand-new-pass' })).status, 200);
+  assert.equal((await api('POST', '/api/login', { username: 'Dina', password: h.PASSWORD })).status, 401);
+  assert.equal((await api('POST', '/api/login', { username: 'Dina', password: 'brand-new-pass' })).status, 200);
+  // The session in use keeps working.
+  assert.equal((await api('GET', '/api/me', null, 'Dina')).status, 200);
+});
+
 test('config says whether an invite code is needed', async () => {
   assert.deepEqual(await (await api('GET', '/api/config')).json(), { inviteRequired: true });
 });
