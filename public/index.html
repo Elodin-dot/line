@@ -72,7 +72,8 @@
       </div>
       <div id="pane-add" hidden>
         <div class="yourlink">
-          <span class="sub">Let friends add you: send them your link.</span>
+          <span class="sub">Let friends add you: show this code for them to scan, or send them your link.</span>
+          <canvas id="my-qr" class="my-qr" role="img" aria-label="QR code with your Line link"></canvas>
           <div class="yourlink-row">
             <input id="my-link" type="text" readonly aria-label="Your link" />
             <button id="copy-link" class="link" type="button">Copy</button>
@@ -153,6 +154,7 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/vendor/livekit-client.js"></script>
+  <script src="/qrcode.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

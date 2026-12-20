@@ -286,6 +286,12 @@ test('a friend link page opens the app on Android and the browser elsewhere, and
   }
 });
 
+test('the web page ships its own QR library', async () => {
+  const res = await fetch(`${h.url()}/qrcode.js`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /QR Code Generator for JavaScript/);
+});
+
 test('you can only call people you have added', async () => {
   const a = await login('Alice');
   const reply = waitFor(a, 'call:unavailable');

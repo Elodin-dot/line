@@ -289,3 +289,5 @@ h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 1.7rem
   flex: 1; min-width: 0; background: transparent; border: 0; color: var(--muted);
   font: inherit; font-size: 0.85rem; padding: 4px 0;
 }
+.my-qr { display: block; margin: 14px auto 4px; border-radius: 10px; image-rendering: pixelated; }
+.my-qr[hidden] { display: none; }

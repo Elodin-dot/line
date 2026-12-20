@@ -285,7 +285,36 @@
 
   // Your own link, for friends who are on a computer or want to paste it somewhere.
   function renderMyLink() {
-    $('my-link').value = location.origin + '/u/' + encodeURIComponent(state.me || '');
+    const link = location.origin + '/u/' + encodeURIComponent(state.me || '');
+    $('my-link').value = link;
+    drawQr($('my-qr'), link);
+  }
+
+  // Night green squares on ivory, with the empty border scanners need. If the QR library did not
+  // load, the code is hidden and the link still works.
+  function drawQr(canvas, text) {
+    if (typeof qrcode !== 'function') { canvas.hidden = true; return; }
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const n = qr.getModuleCount();
+    const quiet = 4;
+    const cell = Math.max(3, Math.floor(220 / (n + quiet * 2)));
+    const side = (n + quiet * 2) * cell;
+    canvas.width = side;
+    canvas.height = side;
+    canvas.style.width = side + 'px';
+    canvas.style.height = side + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#F3EBD9';
+    ctx.fillRect(0, 0, side, side);
+    ctx.fillStyle = '#0B1F1B';
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+      }
+    }
+    canvas.hidden = false;
   }
   $('copy-link').addEventListener('click', async () => {
     const field = $('my-link');
