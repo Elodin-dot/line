@@ -21,6 +21,7 @@
     online: new Set(),
     reachable: new Set(),
     tab: 'contacts', // contacts | add | history | blocked
+    pendingAdd: null, // a friend's name from an invite link, asked about after sign-in
     // Signal bar inputs
     rtt: null,
     pingFailed: false,
@@ -230,6 +231,73 @@
     }
   });
 
+  // A friend's link (/u/<name>) sends people here as /?add=<name>. Read it once, then clean the address.
+  (function readInvite() {
+    try {
+      const name = new URLSearchParams(location.search).get('add');
+      if (name && /^[A-Za-z0-9_-]{3,24}$/.test(name)) state.pendingAdd = name;
+      if (name !== null) history.replaceState(null, '', location.pathname);
+    } catch { /* the address is left as it is */ }
+  })();
+
+  function hideInvite() {
+    state.pendingAdd = null;
+    $('invite-bar').hidden = true;
+  }
+
+  function showInvite() {
+    const name = state.pendingAdd;
+    if (!name) return;
+    const text = $('invite-text');
+    const addBtn = $('invite-add');
+    addBtn.hidden = false;
+    $('invite-skip').textContent = 'Not now';
+    if (name.toLowerCase() === String(state.me || '').toLowerCase()) {
+      text.textContent = 'That is your own link. Send it to a friend.';
+      addBtn.hidden = true;
+      $('invite-skip').textContent = 'Done';
+    } else if (state.contacts.some((c) => String(c.username || c).toLowerCase() === name.toLowerCase())) {
+      text.textContent = name + ' is already in your contacts.';
+      addBtn.hidden = true;
+      $('invite-skip').textContent = 'Done';
+    } else {
+      text.textContent = 'Add ' + name + ' to your contacts?';
+    }
+    $('invite-bar').hidden = false;
+  }
+
+  $('invite-add').addEventListener('click', async () => {
+    const name = state.pendingAdd;
+    if (!name) return;
+    const { ok, data } = await api('POST', '/api/contacts', { username: name });
+    if (ok) {
+      state.contacts = data.contacts || [];
+      renderContacts();
+      hideInvite();
+      showNotice(name + ' is added.');
+    } else {
+      $('invite-text').textContent = data.error || 'Could not add that person.';
+      $('invite-add').hidden = true;
+      $('invite-skip').textContent = 'Done';
+    }
+  });
+  $('invite-skip').addEventListener('click', hideInvite);
+
+  // Your own link, for friends who are on a computer or want to paste it somewhere.
+  function renderMyLink() {
+    $('my-link').value = location.origin + '/u/' + encodeURIComponent(state.me || '');
+  }
+  $('copy-link').addEventListener('click', async () => {
+    const field = $('my-link');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      showNotice('Link copied.');
+    } catch {
+      field.select();
+      showNotice('Press Ctrl+C to copy the link.');
+    }
+  });
+
   function startSession(username, token) {
     state.me = username;
     state.token = token;
@@ -239,7 +307,8 @@
       selectTab('contacts');
       renderContacts();
       show('contacts');
-      loadContacts();
+      renderMyLink();
+      loadContacts().then(showInvite);
     }
   }
 

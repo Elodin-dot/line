@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 const { AccessToken } = require('livekit-server-sdk');
 const { initFromEnv } = require('./push');
 const { installPage } = require('./install');
+const { invitePage, cleanName } = require('./invite');
 const {
   NAME_RE,
   key,
@@ -222,6 +223,16 @@ app.get('/api/config', (req, res) => {
 // on the server takes effect without a restart of the code.
 app.get('/install', (req, res) => {
   res.type('html').send(installPage(process.env.APK_URL));
+});
+
+// A friend's personal link (the QR code and the Share button point here). It opens the Android app,
+// or the web version. It does not check that the name exists, so it reveals nothing about accounts.
+app.get('/u/:name', (req, res) => {
+  const name = cleanName(req.params.name);
+  if (!name) return res.status(404).type('text').send('Not found');
+  const origin = `${req.protocol}://${req.get('host')}`;
+  const android = /Android/i.test(req.get('user-agent') || '');
+  res.set('Cache-Control', 'no-store').type('html').send(invitePage(name, { origin, android }));
 });
 
 app.get('/api/health', (req, res) => {

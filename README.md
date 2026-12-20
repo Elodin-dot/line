@@ -140,3 +140,12 @@ a "cancel" message stops the ringing.
 - The free LiveKit plan includes 5,000 participant-minutes a month (one person connected for one minute is
   one minute, so a 10-minute call between two people uses 20). When that runs out, calls stop working until
   the next month.
+
+## V5: friend links and QR codes
+
+- **Personal link:** every account has `https://<your-server>/u/<username>`. The app shows it as a QR code (Add tab, My code) and shares it with the Share link button. The web page shows it on the Add tab with a Copy button.
+- **What a friend sees:** on an Android phone the link page offers **Open in Line**, which opens the app (or the install page if Line is missing). Anywhere else it offers **Continue in your browser**. After signing in, Line asks "Add <name>?". Nobody is added without a tap.
+- **Privacy:** the link page never says whether a username exists, and it only accepts names that follow the username rule (3 to 24 letters, digits, `_` or `-`).
+- **Scanning:** friends use their normal phone camera. The app has no scanner and asks for no camera permission.
+- **Nothing to configure** on Render for this feature.
+

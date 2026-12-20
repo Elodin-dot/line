@@ -48,6 +48,13 @@
         <button id="switch-btn" class="link">Sign out</button>
       </header>
       <p id="conn-status" class="notice" hidden>Connecting…</p>
+      <div id="invite-bar" class="invite-bar" hidden>
+        <span id="invite-text"></span>
+        <span class="invite-actions">
+          <button id="invite-add" class="link" type="button">Add</button>
+          <button id="invite-skip" class="link" type="button">Not now</button>
+        </span>
+      </div>
       <div class="signal" data-signal aria-label="Signal strength">
         <span class="bars"><i></i><i></i><i></i><i></i></span>
         <span class="signal-text" data-signal-text>No connection</span>
@@ -64,6 +71,13 @@
         <p class="hint">Right-click or hold a name to remove or block it.</p>
       </div>
       <div id="pane-add" hidden>
+        <div class="yourlink">
+          <span class="sub">Let friends add you: send them your link.</span>
+          <div class="yourlink-row">
+            <input id="my-link" type="text" readonly aria-label="Your link" />
+            <button id="copy-link" class="link" type="button">Copy</button>
+          </div>
+        </div>
         <label class="field">
           <span>Search by username</span>
           <input id="search" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />

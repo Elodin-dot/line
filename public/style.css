@@ -274,3 +274,18 @@ h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 1.7rem
 .menu-btn { background: var(--surface-2); color: var(--text); border: 1px solid var(--hairline); border-radius: 999px; padding: 14px; font: inherit; font-weight: 500; cursor: pointer; }
 .menu-btn.danger { color: var(--garnet-text); }
 .menu-btn:focus-visible { outline: 2px solid var(--brass); }
+
+/* Friend invites and your own link */
+.invite-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 14px 0 0; padding: 10px 14px;
+  border: 1px solid var(--brass); border-radius: 14px; background: var(--surface);
+}
+.invite-bar[hidden] { display: none; }
+.invite-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.yourlink { margin: 0 0 20px; padding: 14px 16px; border: 1px solid var(--hairline, rgba(236,226,200,.14)); border-radius: 14px; }
+.yourlink-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.yourlink-row input {
+  flex: 1; min-width: 0; background: transparent; border: 0; color: var(--muted);
+  font: inherit; font-size: 0.85rem; padding: 4px 0;
+}

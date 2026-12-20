@@ -48,7 +48,8 @@ function installPage(apkUrl) {
         <span>Your phone may say the file can harm your device. That message appears for every app that is not from the Play Store.</span></li>
       <li>Open the downloaded file and tap Install.
         <span>If Android asks, allow your browser to install apps, then go back and tap Install.</span></li>
-      <li>If Play Protect warns you, choose More details, then Install anyway.</li>
+      <li>If Play Protect says it has not seen this app before, choose More details, then Install anyway.
+        <span>Line is a private test version, so Google has not checked it yet. It does not ask for access to your messages or your phone contacts.</span></li>
       <li>Open Line, tap New here, and create your account.
         <span>You need the invite code from the person who invited you.</span></li>
       <li>Allow notifications and the microphone when asked.

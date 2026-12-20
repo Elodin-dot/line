@@ -253,6 +253,39 @@ test('the app can time its connection with net:ping', async () => {
   a.disconnect();
 });
 
+test('a friend link page opens the app on Android and the browser elsewhere, and never trusts the name', async () => {
+  const phone = 'Mozilla/5.0 (Linux; Android 13; CPH2219) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36';
+  const desktop = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
+  const get = (path, ua) => fetch(`${h.url()}${path}`, { headers: { 'user-agent': ua } });
+
+  // Android: a link that opens Line, with the install page as the fallback.
+  let res = await get('/u/Moses', phone);
+  assert.equal(res.status, 200);
+  let html = await res.text();
+  assert.match(html, /Add Moses on Line/);
+  assert.match(html, /href="intent:\/\/add\/Moses#Intent;scheme=projectline;package=ng\.name\.projectline\.line;S\.browser_fallback_url=/);
+  assert.match(html, /\/install/);
+  assert.match(html, /S\.browser_fallback_url=https?%3A%2F%2F[^;"]*%2Finstall;end/, 'the fallback address is encoded');
+  assert.doesNotMatch(html, /S\.browser_fallback_url=https?:\/\//, 'and never written out raw');
+
+  // Anywhere else: continue in the browser, with the name carried along.
+  res = await get('/u/Moses', desktop);
+  html = await res.text();
+  assert.ok(!html.includes('intent://'));
+  assert.match(html, /href="\/\?add=Moses"/);
+
+  // It says nothing about whether the account exists: a name nobody has gets the same page.
+  res = await get('/u/Nobody_At_All', desktop);
+  assert.equal(res.status, 200);
+
+  // Names that are not valid usernames are refused, and nothing is echoed back.
+  for (const bad of ['ab', 'a'.repeat(25), 'bad%20name', '%3Cscript%3Ealert(1)%3C%2Fscript%3E', '..%2F..%2Fetc', 'Mo.ses']) {
+    res = await get(`/u/${bad}`, desktop);
+    assert.equal(res.status, 404, bad);
+    assert.ok(!(await res.text()).includes('script'), bad);
+  }
+});
+
 test('you can only call people you have added', async () => {
   const a = await login('Alice');
   const reply = waitFor(a, 'call:unavailable');
