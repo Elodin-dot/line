@@ -149,3 +149,16 @@ a "cancel" message stops the ringing.
 - **Scanning:** friends use their normal phone camera. The app has no scanner and asks for no camera permission.
 - **Nothing to configure** on Render for this feature.
 
+
+## V6: faster answering, speaker button on the web (version 0.8.0)
+
+- **Call tokens while ringing.** `GET /api/token?callId=...` now works for the two people in a call while it
+  is still ringing, not only after it is answered. The app uses this to join the call room during ringing,
+  so answering only has to start the audio. Outsiders, signed-out requests and finished calls still get
+  nothing. Old apps are unaffected (they ask for a token after answering, as before).
+- **Speaker button on the web call screen.** A web page cannot pick between a phone's earpiece and its
+  loudspeaker; the browser decides. The button switches to the computer's speakers when the browser lists
+  more than one audio output (for example speakers next to a headset), and goes back to the default output
+  when pressed again. With only one output it says so and points to the app. It is tested here with a
+  stand-in for LiveKit; the real browsers and phones are the final check.
+- The web page still joins the room after the call is answered (the quick-answer change is in the app).

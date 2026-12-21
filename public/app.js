@@ -767,6 +767,9 @@
     mute.hidden = true;
     mute.setAttribute('aria-pressed', 'false');
     mute.querySelector('.label').textContent = 'Mute';
+    const speaker = $('speaker-btn');
+    speaker.hidden = true;
+    speaker.setAttribute('aria-pressed', 'false');
     $('end-btn').querySelector('.label').textContent = ringing ? 'Cancel' : 'End';
     show('call');
   }
@@ -848,6 +851,7 @@
     state.phase = 'connected';
     $('avatar').classList.remove('ringing');
     $('mute-btn').hidden = false;
+    $('speaker-btn').hidden = false;
     $('end-btn').querySelector('.label').textContent = 'End';
     setStatus('Connected');
     startTimer();
@@ -921,6 +925,56 @@
       btn.querySelector('.label').textContent = muting ? 'Unmute' : 'Mute';
     } catch (e) {
       setCallError('Could not change the microphone.');
+    }
+  });
+
+  /* ---------- Speaker ---------- */
+  // A web page cannot choose between a phone's earpiece and its loudspeaker; the browser decides. What it
+  // can do is play through another output device when the browser lists more than one (a computer's
+  // speakers next to a headset, for example). So the button switches between "the speakers" and the
+  // browser's default output when that is possible, and otherwise says plainly that it is not.
+  const HEADSET_LIKE = /head(set|phone)|earphone|earbud|airpod|bluetooth|hands-?free|earpiece/i;
+  const VIRTUAL_IDS = ['default', 'communications'];
+
+  /** The output device that is the loudspeaker, or null when the browser does not show one. */
+  function chooseSpeaker(devices) {
+    const real = devices.filter((d) => d.deviceId && !VIRTUAL_IDS.includes(d.deviceId));
+    if (real.length < 2) return null; // one output: nothing to switch between
+    const named = real.find((d) => /speaker/i.test(d.label || '') && !HEADSET_LIKE.test(d.label || ''));
+    return named || real.find((d) => !HEADSET_LIKE.test(d.label || '')) || null;
+  }
+
+  function noteSpeaker(text) {
+    setCallError(text);
+    clearTimeout(noteSpeaker.timer);
+    noteSpeaker.timer = setTimeout(() => {
+      if ($('call-error').textContent === text) setCallError('');
+    }, 6000);
+  }
+
+  $('speaker-btn').addEventListener('click', async () => {
+    const room = state.room;
+    const lk = window.LivekitClient;
+    if (!room || !lk) return;
+    const btn = $('speaker-btn');
+    const turningOn = btn.getAttribute('aria-pressed') !== 'true';
+    try {
+      let target = 'default';
+      if (turningOn) {
+        const devices = await lk.Room.getLocalDevices('audiooutput', false);
+        const speaker = chooseSpeaker(devices || []);
+        if (!speaker) {
+          noteSpeaker('This browser has one audio output, so it cannot switch to the speaker. The Line app on Android has a Speaker button.');
+          return;
+        }
+        target = speaker.deviceId;
+      }
+      const switched = await room.switchActiveDevice('audiooutput', target);
+      if (switched === false) throw new Error('not switched');
+      btn.setAttribute('aria-pressed', String(turningOn));
+      setCallError('');
+    } catch (e) {
+      noteSpeaker('This browser could not switch the audio output.');
     }
   });
 

@@ -335,8 +335,14 @@ test('ring, accept, tokens, end', async () => {
 
   const id = await ring(a, b, 'Bob');
 
-  // No token while it is only ringing.
-  assert.equal((await token(id, 'Alice')).status, 403);
+  // While it rings, both people may already join the room (answering then only starts the audio).
+  // Outsiders, signed-out callers and finished calls still get nothing.
+  const early = await Promise.all([token(id, 'Alice'), token(id, 'Bob')]);
+  assert.equal(early[0].status, 200);
+  assert.equal(early[1].status, 200);
+  assert.equal((await early[0].json()).room, (await early[1].json()).room);
+  assert.equal((await token(id, 'Cara')).status, 403);
+  assert.equal((await token(id, null)).status, 401);
 
   const accA = waitFor(a, 'call:accepted');
   const accB = waitFor(b, 'call:accepted');
@@ -397,9 +403,12 @@ test('only the callee can accept', async () => {
   const a = await login('Alice');
   const b = await login('Bob');
   const id = await ring(a, b, 'Bob');
+  let accepted = false;
+  a.on('call:accepted', () => (accepted = true));
+  b.on('call:accepted', () => (accepted = true));
   a.emit('call:accept', { id }); // caller tries to accept their own call
   await new Promise((r) => setTimeout(r, 150));
-  assert.equal((await token(id, 'Alice')).status, 403);
+  assert.equal(accepted, false, 'the call is still only ringing');
   [a, b].forEach((s) => s.disconnect());
 });
 

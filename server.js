@@ -508,7 +508,9 @@ app.get(
     }
     const identity = req.user;
     const call = calls.get(String(req.query.callId || ''));
-    if (!call || call.state !== 'active' || (call.from !== identity && call.to !== identity)) {
+    // Both people may join the room while it is still ringing, so answering only has to start the audio.
+    const live = call && (call.state === 'active' || call.state === 'ringing');
+    if (!live || (call.from !== identity && call.to !== identity)) {
       return res.status(403).json({ error: 'There is no active call for you' });
     }
 
