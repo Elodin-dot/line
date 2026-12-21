@@ -162,3 +162,18 @@ a "cancel" message stops the ringing.
   when pressed again. With only one output it says so and points to the app. It is tested here with a
   stand-in for LiveKit; the real browsers and phones are the final check.
 - The web page still joins the room after the call is answered (the quick-answer change is in the app).
+
+## V6.1: closing leftover LiveKit rooms (version 0.8.1)
+
+LiveKit bills for every participant minute while someone is connected, and nothing used to close a call's
+room except the phones themselves. A phone that lost its network, or a frozen browser tab, could stay
+connected long after the call ended. `rooms.js` now:
+
+- closes a call's room 3 seconds after the call ends (everyone still in it is disconnected);
+- every minute (first check 30 seconds after the server starts) closes any room named `call-<id>` that does
+  not belong to a call the server knows about, and writes a line like
+  `[line] closed leftover room call-... (1 were still connected)` to the log;
+- never closes a room with any other name. It reports it once instead, so an old test room (for example
+  `daniel__moses` from the first demo) can be found and removed by hand in the LiveKit dashboard.
+
+Set `LIVEKIT_JANITOR=off` to turn it off. If LiveKit cannot be reached, the log says so once.

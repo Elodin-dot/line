@@ -1,6 +1,6 @@
 {
   "name": "line-voice-demo",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Line V1: browser app-to-app voice calls with ringing, using WebRTC (LiveKit) and Socket.IO",
   "main": "server.js",
   "scripts": {

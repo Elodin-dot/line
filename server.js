@@ -4,7 +4,8 @@ const http = require('http');
 const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
-const { AccessToken } = require('livekit-server-sdk');
+const { AccessToken, RoomServiceClient } = require('livekit-server-sdk');
+const { createRoomJanitor } = require('./rooms');
 const { initFromEnv } = require('./push');
 const { installPage } = require('./install');
 const { invitePage, cleanName } = require('./invite');
@@ -171,6 +172,20 @@ function pushMissed(call) {
 
 // outcome: 'answered' | 'missed' | 'declined' | 'cancelled'
 // missed: the callee never got to answer (nobody picked up, or the caller gave up first).
+// Closes LiveKit rooms after calls end, and sweeps up any that were left behind (they bill minutes).
+let janitor = null;
+if (!missing.length && process.env.LIVEKIT_JANITOR !== 'off') {
+  try {
+    const host = LIVEKIT_URL.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+    janitor = createRoomJanitor({
+      client: new RoomServiceClient(host, LIVEKIT_API_KEY, LIVEKIT_API_SECRET),
+      isLive: (callId) => calls.has(callId),
+    });
+  } catch (err) {
+    console.warn(`[line] LiveKit room cleanup is off: ${err.message}`);
+  }
+}
+
 function finishCall(call, outcome, { missed = false } = {}) {
   clearTimeout(call.timer);
   for (const person of [call.from, call.to]) {
@@ -184,6 +199,7 @@ function finishCall(call, outcome, { missed = false } = {}) {
   for (const person of [call.from, call.to]) {
     if (userCall.get(key(person)) === call.id) userCall.delete(key(person));
   }
+  if (janitor) janitor.closeSoon(call.id);
 }
 
 /* ------------------------------------------------------------------ */
@@ -755,8 +771,9 @@ if (require.main === module) {
     users = await chooseUserStore(push.firestore);
     await push.load();
     console.log(
-      `[line] accounts: ${users.kind}; push: ${push.enabled ? `on (${push.store.kind} tokens)` : 'off'}`
+      `[line] accounts: ${users.kind}; push: ${push.enabled ? `on (${push.store.kind} tokens)` : 'off'}; room cleanup: ${janitor ? 'on' : 'off'}`
     );
+    if (janitor) janitor.start();
     broadcastPresence();
   })().catch((err) => console.error('[line] startup failed:', err));
 }
