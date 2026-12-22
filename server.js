@@ -9,6 +9,7 @@ const { createRoomJanitor } = require('./rooms');
 const { initFromEnv } = require('./push');
 const { installPage } = require('./install');
 const { invitePage, cleanName } = require('./invite');
+const { privacyPage, deletePage } = require('./legal');
 const {
   NAME_RE,
   key,
@@ -18,6 +19,7 @@ const {
   createLimiter,
   createMemoryUserStore,
   chooseUserStore,
+  tokenIsCurrent,
 } = require('./accounts');
 
 const {
@@ -214,12 +216,23 @@ const loginLimiter = createLimiter({
   windowMs: 10 * 60 * 1000,
 });
 
-function requireUser(req, res, next) {
-  const m = /^Bearer (.+)$/.exec(req.get('authorization') || '');
-  const name = m && tokens.verify(m[1]);
-  if (!name) return res.status(401).json({ error: 'Please sign in again' });
-  req.user = name;
-  next();
+async function requireUser(req, res, next) {
+  try {
+    const m = /^Bearer (.+)$/.exec(req.get('authorization') || '');
+    const parsed = m && tokens.parse(m[1]);
+    if (!parsed) return res.status(401).json({ error: 'Please sign in again' });
+    // The account must still exist, and the token must be from this account (not an earlier one
+    // that had the same name).
+    const user = await users.get(parsed.u);
+    if (!user || !tokenIsCurrent(user, parsed.iat)) {
+      return res.status(401).json({ error: 'Please sign in again' });
+    }
+    req.user = parsed.u;
+    next();
+  } catch (err) {
+    console.error('[line] sign-in check failed:', err);
+    res.status(500).json({ error: 'Something went wrong on the server' });
+  }
 }
 
 const wrap = (fn) => async (req, res) => {
@@ -249,6 +262,17 @@ app.get('/u/:name', (req, res) => {
   const origin = `${req.protocol}://${req.get('host')}`;
   const android = /Android/i.test(req.get('user-agent') || '');
   res.set('Cache-Control', 'no-store').type('html').send(invitePage(name, { origin, android }));
+});
+
+// Public pages that Google Play asks for. PRIVACY_CONTACT_EMAIL and DEVELOPER_NAME are optional
+// settings on the server (Render > Environment).
+app.get('/privacy', (req, res) => {
+  res
+    .type('html')
+    .send(privacyPage({ developer: process.env.DEVELOPER_NAME, contact: process.env.PRIVACY_CONTACT_EMAIL }));
+});
+app.get('/delete-account', (req, res) => {
+  res.set('Cache-Control', 'no-store').type('html').send(deletePage({ developer: process.env.DEVELOPER_NAME }));
 });
 
 app.get('/api/health', (req, res) => {
@@ -337,6 +361,40 @@ app.post(
       return res.status(400).json({ error: 'Choose a password different from the current one' });
     }
     await users.setPassword(user.username, await hashPassword(next));
+    res.json({ ok: true });
+  })
+);
+
+// POST /api/account/delete { password }  ->  { ok: true }
+// Removes the account for good: the account, contacts, blocked list, call list and push addresses.
+// The password is asked again so a stolen phone cannot wipe an account.
+app.post(
+  '/api/account/delete',
+  requireUser,
+  wrap(async (req, res) => {
+    const { password } = req.body || {};
+    if (!loginLimiter.take(`del|${key(req.user)}`)) {
+      return res.status(429).json({ error: 'Too many tries. Wait a few minutes.' });
+    }
+    if (typeof password !== 'string' || !password) {
+      return res.status(400).json({ error: 'Enter your password to delete the account' });
+    }
+    const user = await users.get(req.user);
+    if (!user) return res.status(401).json({ error: 'Please sign in again' });
+    if (!(await verifyPassword(password, user))) {
+      return res.status(403).json({ error: 'That password is not right' });
+    }
+    const k = key(user.username);
+    await push.unregisterAll(user.username);
+    await users.remove(user.username);
+    contactsCache.delete(k);
+    blockedCache.delete(k);
+    const live = online.get(k);
+    if (live) {
+      const s = io.sockets.sockets.get(live.sid);
+      if (s) s.disconnect(true);
+    }
+    console.log(`[line] account deleted: ${user.username}`);
     res.json({ ok: true });
   })
 );
@@ -543,10 +601,10 @@ app.get(
 /* ------------------------------------------------------------------ */
 io.use(async (socket, next) => {
   try {
-    const name = tokens.verify((socket.handshake.auth || {}).token);
-    if (!name) return next(new Error('please sign in'));
-    const user = await users.get(name);
-    if (!user) return next(new Error('please sign in'));
+    const parsed = tokens.parse((socket.handshake.auth || {}).token);
+    if (!parsed) return next(new Error('please sign in'));
+    const user = await users.get(parsed.u);
+    if (!user || !tokenIsCurrent(user, parsed.iat)) return next(new Error('please sign in'));
     socket.data.name = user.username;
     contactsCache.set(key(user.username), new Set(user.contacts));
     blockedCache.set(key(user.username), new Set(user.blocked || []));

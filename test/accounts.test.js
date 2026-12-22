@@ -6,6 +6,7 @@ const {
   hashPassword,
   verifyPassword,
   createTokens,
+  tokenIsCurrent,
   createLimiter,
   createMemoryUserStore,
   createFirestoreUserStore,
@@ -95,6 +96,24 @@ function fakeFirestore() {
     }
     return next;
   };
+  function docRef(path) {
+    return {
+      async get() {
+        return { exists: docs.has(path), data: () => docs.get(path), ref: docRef(path) };
+      },
+      async create(obj) {
+        if (docs.has(path)) throw Object.assign(new Error('ALREADY_EXISTS: Document already exists'), { code: 6 });
+        docs.set(path, apply({}, obj));
+      },
+      async set(obj, opts) {
+        docs.set(path, apply(opts && opts.merge ? docs.get(path) || {} : {}, obj));
+      },
+      async delete() {
+        docs.delete(path);
+      },
+      collection: (name) => collection(`${path}/${name}`),
+    };
+  }
   function collection(prefix) {
     const query = (filters = [], order = null, max = Infinity) => ({
       where: (f, op, v) => query([...filters, [f, op, v]], order, max),
@@ -103,35 +122,24 @@ function fakeFirestore() {
       async get() {
         let rows = [...docs.entries()]
           .filter(([path]) => path.startsWith(prefix + '/') && !path.slice(prefix.length + 1).includes('/'))
-          .map(([, d]) => d);
+          .map(([path, d]) => ({ path, d }));
         for (const [f, op, v] of filters) {
-          rows = rows.filter((d) => (op === '>=' ? d[f] >= v : op === '<' ? d[f] < v : false));
+          rows = rows.filter(({ d }) =>
+            op === '>=' ? d[f] >= v : op === '<' ? d[f] < v : op === 'array-contains' ? (d[f] || []).includes(v) : false
+          );
         }
-        if (order) rows.sort((a, b) => (order[1] === 'desc' ? b[order[0]] - a[order[0]] : a[order[0]] - b[order[0]]));
-        return { docs: rows.slice(0, max).map((d) => ({ data: () => d })) };
+        if (order) rows.sort((a, b) => (order[1] === 'desc' ? b.d[order[0]] - a.d[order[0]] : a.d[order[0]] - b.d[order[0]]));
+        const picked = rows.slice(0, max);
+        return { empty: picked.length === 0, docs: picked.map(({ path, d }) => ({ data: () => d, ref: docRef(path) })) };
       },
     });
-    return {
-      ...query(),
-      doc: (id) => {
-        const path = `${prefix}/${id}`;
-        return {
-          async get() {
-            return { exists: docs.has(path), data: () => docs.get(path) };
-          },
-          async create(obj) {
-            if (docs.has(path)) throw Object.assign(new Error('ALREADY_EXISTS: Document already exists'), { code: 6 });
-            docs.set(path, apply({}, obj));
-          },
-          async set(obj, opts) {
-            docs.set(path, apply(opts && opts.merge ? docs.get(path) || {} : {}, obj));
-          },
-          collection: (name) => collection(`${path}/${name}`),
-        };
-      },
-    };
+    return { ...query(), doc: (id) => docRef(`${prefix}/${id}`) };
   }
-  return { db: { collection: (n) => collection(n) }, FieldValue };
+  const batch = () => {
+    const ops = [];
+    return { delete: (ref) => ops.push(() => ref.delete()), commit: async () => { for (const op of ops) await op(); } };
+  };
+  return { db: { collection: (n) => collection(n), batch }, FieldValue };
 }
 
 test('Firestore store behaves the same as the memory store', async () => {
@@ -148,4 +156,51 @@ test('the account store falls back to memory, with a warning, when Firestore is 
   assert.match(warnings.join(' '), /lost whenever the server restarts/);
   assert.equal((await chooseUserStore(fakeFirestore(), log)).kind, 'firestore');
   assert.equal((await chooseUserStore(null, log)).kind, 'memory');
+});
+
+
+async function removalBehaviour(store) {
+  const mk = (username) => store.create({ username, salt: 's', hash: 'h', contacts: [], createdAt: 1 });
+  await mk('Dan');
+  await mk('Eve');
+  await mk('Fay');
+  await store.addContact('Eve', 'Dan');
+  await store.addContact('Eve', 'Fay');
+  await store.block('Fay', 'Dan');
+  await store.addHistory('Dan', { id: 'a', peer: 'Eve', direction: 'out', outcome: 'answered', at: 100, duration: 5 });
+  await store.addHistory('Eve', { id: 'b', peer: 'Dan', direction: 'in', outcome: 'answered', at: 100, duration: 5 });
+
+  await store.remove('dan'); // any letter case
+  assert.equal(await store.get('Dan'), null, 'the account is gone');
+  assert.deepEqual(await store.history('Dan'), [], 'so is the call list');
+  assert.deepEqual((await store.get('Eve')).contacts, ['Fay'], 'removed from other contact lists');
+  assert.deepEqual((await store.get('Fay')).blocked, [], 'and from blocked lists');
+  assert.equal((await store.history('Eve')).length, 1, "other people's own call lists are kept");
+  assert.equal(await store.create({ username: 'Dan', salt: 'x', hash: 'y', contacts: [], createdAt: 2 }), true, 'the name is free again');
+  await store.remove('Nobody'); // removing a missing account is harmless
+}
+
+test('memory store removes an account and its traces', async () => {
+  await removalBehaviour(createMemoryUserStore());
+});
+
+test('Firestore store removes an account and its traces', async () => {
+  const { db, FieldValue } = fakeFirestore();
+  await removalBehaviour(createFirestoreUserStore(db, FieldValue));
+});
+
+test('tokens carry when they were issued, and only count for the account they were issued to', () => {
+  const t = createTokens('secret-one', 10_000);
+  const parsed = t.parse(t.sign('Dan', 5000), 6000);
+  assert.deepEqual(parsed, { u: 'Dan', iat: 5000 });
+  assert.equal(t.parse(t.sign('Dan', 5000), 16_000), null, 'expired');
+  assert.equal(tokenIsCurrent({ createdAt: 4000 }, 5000), true);
+  assert.equal(tokenIsCurrent({ createdAt: 6000 }, 5000), false, 'issued before the account existed');
+  assert.equal(tokenIsCurrent({ createdAt: 6000 }, 0), true, 'older tokens keep working for accounts that existed before the update');
+  const later = Date.UTC(2027, 0, 1);
+  assert.equal(tokenIsCurrent({ createdAt: later }, 0), false, 'an old-style token never opens an account made after the update');
+  assert.equal(tokenIsCurrent({ createdAt: later }, later - 1), false);
+  assert.equal(tokenIsCurrent({ createdAt: later }, later), true);
+  assert.equal(tokenIsCurrent({}, 0), true, 'accounts without a creation time keep working');
+  assert.equal(tokenIsCurrent(null, 5000), false);
 });

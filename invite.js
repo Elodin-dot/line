@@ -37,7 +37,7 @@ function invitePage(name, { origin, android }) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0B1F1B" />
+  <meta name="theme-color" content="#0D1424" />
   <meta name="robots" content="noindex" />
   <title>Add ${safe} on Line</title>
   <link rel="icon" type="image/png" href="/favicon.png" />

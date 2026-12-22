@@ -1,5 +1,5 @@
 /*
- * Line, night green and brass. Same palette and type as the Android app (src/theme.ts).
+ * Line, Quantum Frost (deep navy and frost blue). Same palette and type as the Android app (src/theme.ts).
  * Headings: Marcellus. Everything else: Hanken Grotesk. Both are under the SIL Open Font
  * License; the licence texts are next to the font files.
  */
@@ -9,18 +9,18 @@
 @font-face { font-family: "Hanken Grotesk"; src: url("fonts/HankenGrotesk_600SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
 
 :root {
-  --bg: #0B1F1B;
-  --surface: #12302A;
-  --surface-2: #183A31;
-  --hairline: rgba(236, 226, 200, 0.14);
-  --text: #F3EBD9;
-  --muted: #9DAA9F;
-  --brass: #C8A25A;
-  --brass-soft: rgba(200, 162, 90, 0.16);
-  --on-brass: #1B1405;
+  --bg: #0D1424;
+  --surface: #18253B;
+  --surface-2: #22334F;
+  --hairline: rgba(195, 211, 224, 0.16);
+  --text: #F4F8FB;
+  --muted: #7E99B3;
+  --brass: #C3D3E0;           /* the accent colour (name kept from the first design) */
+  --brass-soft: rgba(195, 211, 224, 0.14);
+  --on-brass: #0D1424;
   --garnet: #B5443C;
-  --garnet-text: #E08A80;
-  --go: #4F9D6E;
+  --garnet-text: #E8908A;
+  --go: #2F7449;
   --online: #8CC7A0;
   --warn: #D9A441;
   --display: "Marcellus", Georgia, "Times New Roman", serif;
@@ -135,7 +135,7 @@ h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 1.7rem
 .notice { color: var(--text); min-height: 1.2em; margin: 14px 0 0; font-size: 0.95rem; }
 .notice:not(:empty) { border-left: 2px solid var(--brass); background: var(--surface); padding: 9px 14px; }
 .notice[hidden] { display: none; }
-#conn-status { color: var(--warn); border-left-color: var(--warn); background: #33290F; }
+#conn-status { color: var(--warn); border-left-color: var(--warn); background: #2B2A1C; }
 
 /* ---- forms ---- */
 .field { display: grid; gap: 6px; margin-top: 18px; color: var(--muted); font-size: 0.9rem; }
@@ -269,7 +269,7 @@ h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 1.7rem
 @media (max-width: 380px) { #screen-call .call-actions { gap: 14px; } }
 
 /* ---- contact menu ---- */
-.menu { position: fixed; inset: 0; background: rgba(4, 14, 12, 0.7); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+.menu { position: fixed; inset: 0; background: rgba(5, 9, 18, 0.72); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
 .menu-card { width: 100%; max-width: 480px; background: var(--surface); border-top: 1px solid var(--hairline); border-radius: 14px 14px 0 0; padding: 20px 20px calc(20px + env(safe-area-inset-bottom)); display: grid; gap: 10px; }
 .menu-title { margin: 0 0 4px; font-family: var(--display); font-size: 1.3rem; text-align: center; }
 .menu-btn { background: var(--surface-2); color: var(--text); border: 1px solid var(--hairline); border-radius: 999px; padding: 14px; font: inherit; font-weight: 500; cursor: pointer; }
@@ -284,7 +284,7 @@ h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 1.7rem
 }
 .invite-bar[hidden] { display: none; }
 .invite-actions { display: flex; gap: 2px; flex-shrink: 0; }
-.yourlink { margin: 0 0 20px; padding: 14px 16px; border: 1px solid var(--hairline, rgba(236,226,200,.14)); border-radius: 14px; }
+.yourlink { margin: 0 0 20px; padding: 14px 16px; border: 1px solid var(--hairline, rgba(195,211,224,.16)); border-radius: 14px; }
 .yourlink-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .yourlink-row input {
   flex: 1; min-width: 0; background: transparent; border: 0; color: var(--muted);

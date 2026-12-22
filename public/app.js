@@ -306,9 +306,9 @@
     canvas.style.width = side + 'px';
     canvas.style.height = side + 'px';
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#F3EBD9';
+    ctx.fillStyle = '#F4F8FB';
     ctx.fillRect(0, 0, side, side);
-    ctx.fillStyle = '#0B1F1B';
+    ctx.fillStyle = '#0D1424';
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);

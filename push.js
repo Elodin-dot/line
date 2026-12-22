@@ -30,6 +30,9 @@ function createMemoryStore() {
       const e = data.get(key(name));
       if (e) e.tokens.delete(token);
     },
+    async removeAll(name) {
+      data.delete(key(name));
+    },
   };
 }
 
@@ -49,6 +52,9 @@ function createFirestoreStore(db, FieldValue) {
     },
     async remove(name, token) {
       await col.doc(key(name)).set({ name, tokens: FieldValue.arrayRemove(token) }, { merge: true });
+    },
+    async removeAll(name) {
+      await col.doc(key(name)).delete();
     },
   };
 }
@@ -78,6 +84,7 @@ function createResilientStore(primary, fallback, log) {
     loadAll: () => run('loadAll'),
     add: (n, t) => run('add', n, t),
     remove: (n, t) => run('remove', n, t),
+    removeAll: (n) => run('removeAll', n),
   };
 }
 
@@ -139,6 +146,12 @@ function createPush({ sender = null, store = createMemoryStore(), log = console 
         await push.store.add(name, token).catch((e) => log.warn(`[line] ${e.message}`));
       }
       return isNew;
+    },
+
+    /** Forgets every phone of this person (used when the account is deleted). */
+    async unregisterAll(name) {
+      tokens.delete(key(name));
+      await push.store.removeAll(name).catch((e) => log.warn(`[line] ${e.message}`));
     },
 
     async unregister(name, token) {

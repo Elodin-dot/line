@@ -23,7 +23,7 @@ function installPage(apkUrl) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0B1F1B" />
+  <meta name="theme-color" content="#0D1424" />
   <title>Install Line</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="stylesheet" href="/style.css" />

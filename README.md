@@ -177,3 +177,19 @@ connected long after the call ended. `rooms.js` now:
   `daniel__moses` from the first demo) can be found and removed by hand in the LiveKit dashboard.
 
 Set `LIVEKIT_JANITOR=off` to turn it off. If LiveKit cannot be reached, the log says so once.
+
+
+## V7: Quantum Frost, account deletion, privacy page
+
+- **Look:** deep navy and frost blue (#0D1424, #22334F, #46607F, #7E99B3, #C3D3E0, #F4F8FB), in the web page,
+  the install and invite pages and the QR code. The accent colour is still called `--brass` in the CSS so
+  nothing else had to change.
+- **Delete account:** `POST /api/account/delete { password }` removes the account, its call list, push
+  addresses, and the name from everyone's contact and blocked lists, closes the person's open connection,
+  and frees the username. `/delete-account` is a public page that does the same without the app.
+- **Sign-in tokens now carry when they were issued.** A token only works for the account it was issued to,
+  so a deleted name that someone else registers later cannot be opened with an old token. Tokens issued
+  before this version keep working for accounts that existed then.
+- **Every request now checks that the account still exists** (one extra database read per request).
+- **`/privacy`:** the privacy policy page. Set `PRIVACY_CONTACT_EMAIL` and `DEVELOPER_NAME` on Render.
+- Tests: `npm test` runs 70 checks, including deletion and both pages.
